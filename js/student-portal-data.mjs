@@ -70,7 +70,6 @@ export function mapPortalData(data, now = new Date()) {
   const attendanceRecords = Array.isArray(attendance.records)
     ? attendance.records
     : [];
-  const results = Array.isArray(data.results) ? data.results : [];
   const feeRecords = Array.isArray(data.fees) ? data.fees : [];
   const rawTimetable = Array.isArray(data.timetable) ? data.timetable : [];
   const rawTimetablePeriods = Array.isArray(data.timetable_periods)
@@ -197,17 +196,6 @@ export function mapPortalData(data, now = new Date()) {
         date: safeText(item.date),
         status: safeText(item.status),
         lateMinutes: Number(item.minutes_late ?? 0),
-      };
-    }),
-    results: results.map((result) => {
-      const item = result && typeof result === "object" ? result : {};
-      return {
-        subject: safeText(item.subject),
-        grade: safeText(item.grade),
-        percentage:
-          item.percentage === null || item.percentage === undefined
-            ? null
-            : Number(item.percentage),
       };
     }),
     feeRecords: feeRecords.map((fee) => {

@@ -29,7 +29,7 @@ The repository also contains a broader school-information schema and server-side
 | --- | --- | --- |
 | Public site | Arabic school information, stages, portal overview, FAQ, and contact links | Implemented in the static front end; no browser automation is included |
 | Student sign-in | Student number and password form; `student-login` Edge Function resolves the student account and returns an Auth session | Source is present; live Supabase sign-in is unverified |
-| Student portal | Summary, profile, attendance, approved results, fees, timetable, and an educational-links page | UI and data projection are present; live data is unverified; educational links currently map to an empty list |
+| Student portal | Summary, profile, attendance, fees, timetable, and an educational-links page; published result sheets have period listing, preview, and print-to-PDF | Result RPCs and UI are implemented locally; live publication/revocation and PDF rendering are unverified; educational links currently map to an empty list |
 | Session behavior | Restore a saved session, confirm linked student identity, navigate by portal page, and sign out | Source is present; browser/Auth integration is unverified |
 | Student portrait | Optional private photo retrieval through a short-lived signed Storage URL, with local artwork fallbacks | Source and static checks are present; live Storage behavior is unverified |
 | Management APIs | Edge Functions for staff user administration and student app access/account issuance | Server-side code exists; no consuming management UI is present in this repository |
@@ -44,6 +44,7 @@ flowchart LR
     Login["student-login<br/>Supabase Edge Function"]
     Auth["Supabase Auth"]
     RPC["Authenticated RPCs<br/>student_portal_session<br/>student_portal_data"]
+    Results["Published result RPCs<br/>student_portal_published_results<br/>student_portal_result_publication_status"]
     DB[("PostgreSQL<br/>student and school records")]
     Identity["student_portal_identity RPC"]
     Avatar["student-avatar<br/>Supabase Edge Function"]
@@ -53,7 +54,9 @@ flowchart LR
     Login -->|"resolve account and sign in"| Auth
     Login -->|"session tokens"| Browser
     Browser -->|"authenticated RPC calls"| RPC
+    Browser -->|"fresh request on results view and actions"| Results
     RPC --> DB
+    Results --> DB
     Browser -->|"bearer session"| Avatar
     Avatar --> Identity
     Identity --> DB
@@ -65,7 +68,7 @@ The browser calls the student login and avatar functions, plus the `student_port
 
 ## Technology
 
-- **Browser:** HTML5, CSS, JavaScript ES modules, responsive layouts, RTL presentation, and reduced-motion styles.
+- **Browser:** HTML5, CSS, JavaScript ES modules, responsive layouts, RTL presentation, and reduced-motion styles. Result sheets use browser-native print-to-PDF for selectable/vector text and A4 page sizing rather than screenshot conversion.
 - **Data and identity:** Supabase Auth, PostgreSQL, Row Level Security (RLS), PostgREST RPCs, and private Supabase Storage.
 - **Server functions:** TypeScript/Deno Edge Functions importing `@supabase/supabase-js` from `esm.sh`.
 - **External browser assets:** Lucide icons from unpkg and the Tajawal font from Google Fonts.
@@ -83,7 +86,7 @@ Open <http://localhost:8000>. The public site can render without a configured Su
 
 ## Configure Supabase
 
-The repository contains nine ordered SQL migrations in [`supabase/migrations/`](supabase/migrations/) and configuration for five Edge Functions in [`supabase/config.toml`](supabase/config.toml). The following commands describe the checked-in setup.
+The repository contains SQL migrations through `014_result_publication.sql` in [`supabase/migrations/`](supabase/migrations/) and configuration for five Edge Functions in [`supabase/config.toml`](supabase/config.toml). The publication migration adds the results publication contract consumed by the portal; apply it to the shared Supabase project before deploying the website.
 
 1. Install and authenticate the Supabase CLI, then link a project and apply the migrations:
 
@@ -91,6 +94,8 @@ The repository contains nine ordered SQL migrations in [`supabase/migrations/`](
    supabase link --project-ref <PROJECT_REF>
    supabase db push
    ```
+
+   Confirm the shared project has the `result_publications` table and the student RPCs `student_portal_published_results()` and `student_portal_result_publication_status()` before releasing the portal. The administration workflow must publish/revoke through the existing `set_result_publication(...)` contract; the Pioneer School portal never creates or changes publication state.
 
 2. Set the project URL and public anon/publishable key in [`js/supabase-config.js`](js/supabase-config.js). Those browser values are public; never put a `service_role` key in this file.
 3. For server functions, provide `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `CORS_ALLOWED_ORIGINS` as server-side secrets. The checked-in [`.env.example`](.env.example) contains placeholders, not working credentials. Keep any local `.env` out of version control.
@@ -123,7 +128,7 @@ Run the repository's test file with Node.js:
 node --test tests\student-portal-data.test.mjs
 ```
 
-The current run produced **15 passing tests and 1 failing test**. The failing profile-portrait CSS assertion expects `max-height: 100%`, while the current rule in `css/student-portal.css` is `120%` (an existing unrelated mismatch). Authentication regression checks cover the project/key match and that both login functions return Supabase Auth token pairs consumed by a persistent, auto-refreshing client. Timetable tests cover complete and sparse weeks, empty days, the first period, consecutive lessons, optional teacher/time fields, unplaced rows, and the class/year-scoped SQL projection. Tests do not establish that real user sign-in works against deployed services.
+The suite covers result publication filtering, revoked-result exclusion, mark preservation, safe filenames, A4 print CSS, authentication contracts, and timetable behavior. One pre-existing profile-portrait CSS assertion currently fails: it expects `max-height: 100%`, while the rule in `css/student-portal.css` is `120%`. Tests do not establish that real user sign-in, publication/revocation, or browser PDF output works against deployed services.
 
 ## Repository map
 
@@ -141,7 +146,7 @@ The current run produced **15 passing tests and 1 failing test**. The failing pr
 
 ## Security and limitations
 
-- Student portal RPCs resolve the student from the authenticated identity and do not accept a browser-supplied student ID. Results in the portal projection are limited to approved/closed term results.
+- Student portal RPCs resolve the student from the authenticated identity and do not accept a browser-supplied student ID. Published result RPCs derive the student through `app.current_student_portal_id()`, return only published approved/closed results, and are refreshed before listing, preview, and PDF print. The browser does not persist the full result payload in portal state; preview/download requests are re-authorized server-side, so revocation blocks subsequent requests.
 - The student profile projection includes sensitive personal fields. Confirm which fields the student should be able to see and minimize the projection to the school’s approved data policy before production use.
 - Migrations include broad school-system tables and RLS policies. Review tenant scoping, file access, administrative authorization, and all grants against the actual deployment before exposing the backend.
 - Sign-in throttling, CORS settings, and server-side key handling are implemented in source, but have not been tested against a deployed environment. CORS is not an authorization boundary.

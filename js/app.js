@@ -18,6 +18,11 @@ import {
   buildTimetableGrid,
   mapPortalData as normalizeStudentPortalData,
 } from "./student-portal-data.mjs";
+import {
+  mapPublishedResultSheets,
+  resultPdfFilename,
+  resultPublicationKey,
+} from "./student-result-sheets.mjs";
 
 const app = document.getElementById("app");
 const state = {
@@ -41,6 +46,7 @@ let loginInProgress = false;
 let logoutInProgress = false;
 let authStateSubscription;
 let explicitSignOutInProgress = false;
+let resultPublicationRefreshTimer;
 
 function portalPageFromLocation() {
   const match = window.location.hash.match(/^#student\/([a-z-]+)$/);
@@ -681,6 +687,24 @@ function bindGlobalEvents() {
 
   document.addEventListener("click", (event) => {
     const logoutDialog = app.querySelector("[data-logout-dialog]");
+    const resultDialog = app.querySelector("[data-result-sheet-dialog]");
+    if (event.target.closest("[data-result-sheet-close]")) {
+      resultDialog?.close();
+      return;
+    }
+    if (event.target === resultDialog) {
+      resultDialog.close();
+      return;
+    }
+    const resultAction = event.target.closest("[data-result-action]");
+    if (resultAction) {
+      void handleResultSheetAction(resultAction);
+      return;
+    }
+    if (event.target.closest("[data-results-retry]")) {
+      void loadPublishedResultList();
+      return;
+    }
     if (event.target.closest("[data-logout-cancel]")) {
       dismissLogoutConfirmation(logoutDialog, "stay");
       return;
@@ -833,6 +857,18 @@ function bindGlobalEvents() {
       renderApp();
     }
   });
+
+  const refreshResultsWhenVisible = () => {
+    if (
+      document.visibilityState === "visible" &&
+      state.page === "student" &&
+      state.activePanel === "results"
+    ) {
+      void loadPublishedResultList({ quiet: true });
+    }
+  };
+  window.addEventListener("focus", refreshResultsWhenVisible);
+  document.addEventListener("visibilitychange", refreshResultsWhenVisible);
 }
 
 function openLogoutConfirmation(trigger) {
@@ -1103,6 +1139,23 @@ function renderApp() {
   }
   refreshIcons();
   observeReveals();
+  if (
+    state.page === "student" &&
+    state.loggedIn &&
+    state.activePanel === "results"
+  ) {
+    if (!resultPublicationRefreshTimer) {
+      resultPublicationRefreshTimer = window.setInterval(() => {
+        if (document.visibilityState === "visible") {
+          void loadPublishedResultList({ quiet: true });
+        }
+      }, 15000);
+    }
+    void loadPublishedResultList();
+  } else if (resultPublicationRefreshTimer) {
+    window.clearInterval(resultPublicationRefreshTimer);
+    resultPublicationRefreshTimer = undefined;
+  }
 }
 
 function renderPublicLanding() {
@@ -1468,6 +1521,282 @@ function renderStudyPageHeading(
   `;
 }
 
+function renderResultLoading() {
+  return `<div class="result-state" role="status"><span class="result-state__spinner" aria-hidden="true"></span><p>جارٍ التحقق من الصحائف المنشورة…</p></div>`;
+}
+
+function renderResultError() {
+  return `<div class="result-state result-state--error" role="alert"><i data-lucide="cloud-alert"></i><strong>تعذر تحميل النتائج حالياً.</strong><p>يرجى المحاولة مرة أخرى بعد قليل.</p><button class="section-jump" type="button" data-results-retry>إعادة المحاولة</button></div>`;
+}
+
+function resultNumber(value) {
+  return value === null
+    ? "—"
+    : value.toLocaleString("ar-LY", { maximumFractionDigits: 2 });
+}
+
+function resultDecision(value) {
+  const labels = {
+    pass: "ناجح",
+    fail: "راسب",
+    second_round: "دور ثانٍ",
+    incomplete: "غير مكتمل",
+  };
+  return labels[value] || value || "—";
+}
+
+function publicationDate(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : new Intl.DateTimeFormat("ar-LY", {
+        year: "numeric",
+        month: "long",
+        day: "numeric",
+      }).format(date);
+}
+
+function renderPublishedResultList(sheets) {
+  if (!sheets.length) {
+    return `<div class="result-state result-state--empty"><span class="result-state__icon"><i data-lucide="file-clock"></i></span><strong>لا توجد نتائج دراسية متاحة حالياً.</strong></div>`;
+  }
+
+  return `<div class="published-results__list">${sheets
+    .map(
+      (sheet) => `
+        <article class="published-result-card">
+          <div class="published-result-card__details">
+            <span class="published-result-card__status"><i data-lucide="badge-check"></i>متاحة</span>
+            <h3>${escapeHTML(sheet.academicYear)}</h3>
+            <p><span>السنة الدراسية</span><strong>${escapeHTML(sheet.academicYear)}</strong></p>
+            <p><span>الفصل الدراسي</span><strong>${escapeHTML(sheet.examinationPeriod)}</strong></p>
+          </div>
+          <div class="published-result-card__actions">
+            <button type="button" class="result-action result-action--preview" data-result-action="preview" data-year-id="${escapeHTML(sheet.academicYearId)}" data-round="${escapeHTML(sheet.round)}"><i data-lucide="eye"></i>عرض الصحيفة</button>
+            <button type="button" class="result-action result-action--download" data-result-action="download" data-year-id="${escapeHTML(sheet.academicYearId)}" data-round="${escapeHTML(sheet.round)}"><i data-lucide="file-down"></i>تنزيل PDF</button>
+          </div>
+        </article>`,
+    )
+    .join("")}</div>`;
+}
+
+function renderResultSheet(sheet) {
+  const subjects = sheet.subjects
+    .map(
+      (subject) => `
+        <tr>
+          <th scope="row">${escapeHTML(subject.name || "—")}</th>
+          <td>${escapeHTML(resultNumber(subject.courseworkScore))}</td>
+          <td>${escapeHTML(resultNumber(subject.finalExamScore))}</td>
+          <td>${escapeHTML(resultNumber(subject.totalScore))}</td>
+          <td>${escapeHTML(resultNumber(subject.maxScore))}</td>
+          <td>${escapeHTML(resultNumber(subject.percentage))}${subject.percentage === null ? "" : "٪"}</td>
+          <td>${escapeHTML(subject.grade || "—")}</td>
+        </tr>`,
+    )
+    .join("");
+  const publishedDate = publicationDate(sheet.publishedAt);
+  const summary = [
+    ["المجموع الكلي", resultNumber(sheet.totalScore)],
+    ["النهاية العظمى", resultNumber(sheet.maxTotal)],
+    ["المعدل", resultNumber(sheet.average)],
+    [
+      "النسبة العامة",
+      sheet.percentage === null ? "—" : `${resultNumber(sheet.percentage)}٪`,
+    ],
+    ["التقدير العام", sheet.gradeLabel || "—"],
+    ["النتيجة العامة", resultDecision(sheet.decision)],
+  ];
+
+  return `
+    <article class="result-sheet" lang="ar" dir="rtl">
+      <header class="result-sheet__header">
+        <img src="assets/logo.png" alt="شعار مدرسة رواد العلم الأولى" width="82" height="82" />
+        <div class="result-sheet__school">
+          <p>دولة ليبيا</p>
+          <h1>${escapeHTML(schoolProfile.name)}</h1>
+          <span>${escapeHTML(schoolProfile.address)}</span>
+        </div>
+        <div class="result-sheet__document-mark"><span>العام الدراسي</span><strong>${escapeHTML(sheet.academicYear)}</strong></div>
+      </header>
+      <div class="result-sheet__rule" aria-hidden="true"></div>
+      <h2 id="result-sheet-title" class="result-sheet__title">صحيفة النتيجة الدراسية</h2>
+      <div class="result-sheet__student">
+        <p><span>اسم الطالب</span><strong>${escapeHTML(sheet.studentName || "—")}</strong></p>
+        <p><span>رقم الطالب</span><strong>${escapeHTML(sheet.studentNumber || "—")}</strong></p>
+        <p><span>الصف</span><strong>${escapeHTML(sheet.grade || "—")}</strong></p>
+        <p><span>الفصل</span><strong>${escapeHTML(sheet.className || "—")}</strong></p>
+        <p><span>السنة الدراسية</span><strong>${escapeHTML(sheet.academicYear || "—")}</strong></p>
+        <p><span>الفترة الامتحانية</span><strong>${escapeHTML(sheet.examinationPeriod || "—")}</strong></p>
+      </div>
+      <div class="result-sheet__table-wrap">
+        <table class="result-sheet__table">
+          <thead><tr><th scope="col">المادة</th><th scope="col">أعمال السنة</th><th scope="col">الامتحان النهائي</th><th scope="col">المجموع</th><th scope="col">النهاية العظمى</th><th scope="col">النسبة</th><th scope="col">التقدير</th></tr></thead>
+          <tbody>${subjects}</tbody>
+        </table>
+      </div>
+      <section class="result-sheet__summary" aria-label="ملخص النتيجة">
+        ${summary
+          .map(
+            ([label, value]) =>
+              `<p><span>${label}</span><strong>${escapeHTML(value)}</strong></p>`,
+          )
+          .join("")}
+      </section>
+      ${publishedDate ? `<p class="result-sheet__published">تاريخ النشر: ${escapeHTML(publishedDate)}</p>` : ""}
+      <footer class="result-sheet__footer"><span>${escapeHTML(schoolProfile.shortName)}</span><span>صحيفة نتيجة منشورة إلكترونياً</span></footer>
+    </article>`;
+}
+
+async function fetchPublishedResultSheets(client) {
+  const [resultsResponse, statusResponse] = await Promise.all([
+    withRequestTimeout(
+      (signal) =>
+        client.rpc("student_portal_published_results").abortSignal(signal),
+      "student_portal_published_results",
+    ),
+    withRequestTimeout(
+      (signal) =>
+        client
+          .rpc("student_portal_result_publication_status")
+          .abortSignal(signal),
+      "student_portal_result_publication_status",
+    ),
+  ]);
+  if (resultsResponse.error) {
+    throw diagnosticError(
+      "student_portal:published_results_failed",
+      resultsResponse.error,
+    );
+  }
+  if (statusResponse.error) {
+    throw diagnosticError(
+      "student_portal:result_publication_status_failed",
+      statusResponse.error,
+    );
+  }
+  return mapPublishedResultSheets(
+    resultsResponse.data,
+    statusResponse.data,
+  );
+}
+
+async function loadPublishedResultList({ quiet = false } = {}) {
+  const container = app.querySelector("[data-published-results]");
+  if (!container) return;
+  if (!quiet) {
+    container.innerHTML = renderResultLoading();
+    refreshIcons();
+  }
+
+  try {
+    const client = await getSupabaseClient();
+    if (!client) throw new Error("student_portal:supabase_unavailable");
+    const sheets = await fetchPublishedResultSheets(client);
+    if (
+      !container.isConnected ||
+      state.page !== "student" ||
+      state.activePanel !== "results"
+    ) {
+      return;
+    }
+    const dialog = app.querySelector("[data-result-sheet-dialog]");
+    if (
+      dialog?.open &&
+      !sheets.some(
+        (sheet) =>
+          resultPublicationKey(sheet.academicYearId, sheet.round) ===
+          resultPublicationKey(dialog.dataset.yearId, dialog.dataset.round),
+      )
+    ) {
+      dialog.close();
+      const content = dialog.querySelector("[data-result-sheet-content]");
+      if (content) content.replaceChildren();
+    }
+    container.innerHTML = renderPublishedResultList(sheets);
+  } catch (error) {
+    logPortalDiagnostic("student_published_results", error);
+    if (container.isConnected) {
+      container.innerHTML = renderResultError();
+      const dialog = app.querySelector("[data-result-sheet-dialog]");
+      if (dialog?.open) {
+        dialog.close();
+        dialog
+          .querySelector("[data-result-sheet-content]")
+          ?.replaceChildren();
+      }
+    }
+  }
+  refreshIcons();
+}
+
+async function handleResultSheetAction(button) {
+  const yearId = button.dataset.yearId || "";
+  const round = button.dataset.round || "";
+  const dialog = app.querySelector("[data-result-sheet-dialog]");
+  const content = dialog?.querySelector("[data-result-sheet-content]");
+  if (!dialog || !content) return;
+
+  const action = button.dataset.resultAction;
+  const originalLabel = button.innerHTML;
+  button.disabled = true;
+  button.innerHTML = `<span class="result-action__spinner" aria-hidden="true"></span>${action === "download" ? "جارٍ تجهيز PDF…" : "جارٍ التحقق…"}`;
+
+  try {
+    const client = await getSupabaseClient();
+    if (!client) throw new Error("student_portal:supabase_unavailable");
+    const sheets = await fetchPublishedResultSheets(client);
+    const requestedKey = resultPublicationKey(yearId, round);
+    const sheet = sheets.find(
+      (item) =>
+        resultPublicationKey(item.academicYearId, item.round) ===
+        requestedKey,
+    );
+    if (!sheet) {
+      await loadPublishedResultList();
+      return;
+    }
+
+    dialog.dataset.yearId = sheet.academicYearId;
+    dialog.dataset.round = sheet.round;
+    content.innerHTML = renderResultSheet(sheet);
+    dialog.showModal();
+    refreshIcons();
+
+    if (action === "download") {
+      if (typeof window.print !== "function") {
+        content.insertAdjacentHTML(
+          "afterbegin",
+          `<p class="result-sheet__print-error" role="alert">تعذر فتح نافذة الطباعة في هذا المتصفح.</p>`,
+        );
+        return;
+      }
+      const previousTitle = document.title;
+      const filename = resultPdfFilename(sheet);
+      const restoreTitle = () => {
+        document.title = previousTitle;
+      };
+      window.addEventListener("afterprint", restoreTitle, { once: true });
+      document.title = filename.replace(/\.pdf$/i, "");
+      if (document.fonts?.ready) await document.fonts.ready;
+      window.print();
+      window.setTimeout(restoreTitle, 60000);
+    }
+  } catch (error) {
+    logPortalDiagnostic("student_result_sheet", error);
+    content.innerHTML = `<div class="result-state result-state--error" role="alert"><strong>تعذر فتح صحيفة النتيجة حالياً.</strong><p>حدّث القائمة وحاول مرة أخرى.</p></div>`;
+    if (dialog.open) dialog.close();
+    const list = app.querySelector("[data-published-results]");
+    if (list?.isConnected) list.innerHTML = renderResultError();
+    refreshIcons();
+  } finally {
+    if (button.isConnected) {
+      button.disabled = false;
+      button.innerHTML = originalLabel;
+    }
+  }
+}
+
 function handleStudentPortraitError(event) {
   const image = event.target;
   if (
@@ -1620,24 +1949,9 @@ function renderPortalHome(student) {
         </article>
 
         <article class="results-feature" data-reveal>
-          <header class="feature-heading"><div><span class="feature-kicker">ثمرة اجتهادك</span><h2>نتائج معتمدة</h2></div>${student.results.length ? studentArtworkImage(studentArtwork.home.results.active, "feature-heading__art") : ""}<span class="feature-heading__count">${student.results.length.toLocaleString("ar-LY")} ${student.results.length === 1 ? "مادة" : "مواد"}</span></header>
-          ${
-            student.results.length
-              ? `<ul class="subject-trail">${student.results
-                  .slice(0, 4)
-                  .map(
-                    (result, index) =>
-                      `<li style="--path-index:${index}"><div><strong>${result.subject}</strong><span>${result.percentage === null ? "التقدير المسجل" : `${result.percentage.toLocaleString("ar-LY")}%`}</span></div>${result.percentage === null ? `<span class="grade-token">${result.grade}</span>` : renderProgress(result.percentage, `نتيجة ${result.subject}`)}</li>`,
-                  )
-                  .join("")}</ul>`
-              : emptyState(
-                  "chart-no-axes-column-increasing",
-                  "لا توجد نتائج معتمدة الآن",
-                  "ستجد نتيجتك هنا بعد اعتمادها من المدرسة.",
-                  studentArtwork.home.results.empty,
-                )
-          }
-          <button class="section-jump" type="button" data-target="page:results">كل النتائج <i data-lucide="arrow-up-left"></i></button>
+          <header class="feature-heading"><div><span class="feature-kicker">ثمرة اجتهادك</span><h2>النتائج الدراسية</h2></div>${studentArtworkImage(studentArtwork.home.results.active, "feature-heading__art")}<i data-lucide="file-check-2"></i></header>
+          <p class="results-feature__notice">تظهر هنا الصحائف التي نشرتها إدارة المدرسة لحسابك.</p>
+          <button class="section-jump" type="button" data-target="page:results">عرض النتائج الدراسية <i data-lucide="arrow-up-left"></i></button>
         </article>
 
         <article class="fees-feature" data-reveal>
@@ -1822,13 +2136,19 @@ function renderPortalPageMarkup(page, student) {
   }
 
   if (page === "results") {
-    const resultsIllustration = student.results.length
-      ? studentArtwork.pages.results
-      : null;
     return `
       <section class="portal-page study-page" aria-labelledby="portal-page-title">
-        ${renderStudyPageHeading("ثمار التعلّم", "النتائج والتقييمات", "تظهر هنا نتائجك التي اعتمدتها المدرسة فقط.", resultsIllustration, studentFloatingIcons.achievement)}
-        ${student.results.length ? `<div class="results-atlas">${student.results.map((result, index) => `<article class="result-island" data-reveal style="--path-index:${Math.min(index, 5)}"><span class="result-island__index">${String(index + 1).toLocaleString("ar-LY", { minimumIntegerDigits: 2 })}</span><div class="result-island__subject"><span>المادة</span><h3>${result.subject}</h3></div><div class="result-island__score">${result.percentage === null ? `<span>التقدير</span><strong class="grade-token">${result.grade}</strong>` : `<span>النتيجة المعتمدة</span><strong>${result.percentage.toLocaleString("ar-LY")}<small>%</small></strong>${renderProgress(result.percentage, `نتيجة ${result.subject}`)}`}</div></article>`).join("")}</div>` : emptyState("chart-no-axes-column-increasing", "لا توجد نتائج معتمدة بعد", "ستظهر نتائجك هنا عندما تعتمدها المدرسة.", studentArtwork.home.results.empty)}
+        ${renderStudyPageHeading("ثمار التعلّم", "النتائج الدراسية", "الصحائف التي نشرتها إدارة المدرسة لحسابك الدراسي.", studentArtwork.pages.results, studentFloatingIcons.achievement)}
+        <div class="published-results" data-published-results aria-live="polite">
+          ${renderResultLoading()}
+        </div>
+        <dialog class="result-sheet-dialog" data-result-sheet-dialog aria-labelledby="result-sheet-title">
+          <div class="result-sheet-dialog__bar">
+            <span>معاينة صحيفة النتيجة</span>
+            <button type="button" class="result-sheet-dialog__close" data-result-sheet-close aria-label="إغلاق المعاينة"><i data-lucide="x"></i></button>
+          </div>
+          <div data-result-sheet-content></div>
+        </dialog>
       </section>
     `;
   }

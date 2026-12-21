@@ -70,7 +70,7 @@ export const localPageCards = [
   { label: "ملفي", icon: "user-round", page: "profile" },
   { label: "الحضور", icon: "calendar-check", page: "attendance" },
   {
-    label: "النتائج",
+    label: "النتائج الدراسية",
     icon: "chart-no-axes-column-increasing",
     page: "results",
   },

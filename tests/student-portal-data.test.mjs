@@ -5,6 +5,10 @@ import {
   buildTimetableGrid,
   mapPortalData,
 } from "../js/student-portal-data.mjs";
+import {
+  mapPublishedResultSheets,
+  resultPdfFilename,
+} from "../js/student-result-sheets.mjs";
 import { normalizeStudentGender } from "../js/student-artwork.js";
 
 const currentSunday = new Date(2026, 9, 18, 12);
@@ -110,6 +114,166 @@ test("maps actual subject names into the matching numbered timetable cells", () 
   assert.equal(student.todayAgenda.length, 1);
   assert.equal(student.todayAgenda[0].subject, "الرياضيات");
   assert.equal(grid.unplacedCount, 0);
+});
+
+test("shows result sheets only when the current publication status is published", () => {
+  const firstRound = {
+    academic_year_id: "year-2026",
+    academic_year: "2026/2027",
+    round: "first",
+    examination_period: "الدور الأول",
+    published_at: "2026-12-01T10:00:00Z",
+    student_name: "طالب للاختبار",
+    student_number: "S-1001",
+    grade_name: "الصف الرابع",
+    class: "أ",
+    total_score: 480,
+    max_total: 600,
+    average: 80,
+    percentage: 80,
+    grade_label: "جيد جداً",
+    decision: "pass",
+    subjects: [
+      {
+        subject: "الرياضيات",
+        coursework_score: 40,
+        final_exam_score: 50,
+        total_score: 90,
+        max_score: 100,
+        percentage: 90,
+        grade: "ممتاز",
+        decision: "pass",
+      },
+    ],
+  };
+  const secondRound = { ...firstRound, round: "second" };
+  const sheets = mapPublishedResultSheets(
+    [firstRound, secondRound],
+    [
+      {
+        academic_year_id: "year-2026",
+        round: "first",
+        status: "published",
+      },
+      {
+        academic_year_id: "year-2026",
+        round: "second",
+        status: "revoked",
+      },
+    ],
+  );
+
+  assert.equal(sheets.length, 1);
+  assert.equal(sheets[0].examinationPeriod, "الدور الأول");
+  assert.equal(sheets[0].studentNumber, "S-1001");
+  assert.equal(sheets[0].grade, "الصف الرابع");
+  assert.equal(sheets[0].subjects[0].totalScore, 90);
+  assert.equal(sheets[0].totalScore, 480);
+});
+
+test("returns no result sheets when there are no current publications", () => {
+  assert.deepEqual(mapPublishedResultSheets([], []), []);
+  assert.deepEqual(
+    mapPublishedResultSheets(
+      [
+        {
+          academic_year_id: "year-2026",
+          round: "first",
+          subjects: [],
+        },
+      ],
+      [
+        {
+          academic_year_id: "year-2026",
+          round: "first",
+          status: "unpublished",
+        },
+      ],
+    ),
+    [],
+  );
+});
+
+test("does not keep result grades in the long-lived student portal projection", () => {
+  const student = mapPortalData(
+    portalFixture({
+      results: [{ subject: "الرياضيات", percentage: 95, grade: "ممتاز" }],
+      published_results: [{ academic_year_id: "year-2026", subjects: [] }],
+    }),
+    currentSunday,
+  );
+  assert.equal(Object.hasOwn(student, "results"), false);
+  assert.equal(Object.hasOwn(student, "published_results"), false);
+});
+
+test("does not invent missing result marks and creates a safe PDF filename", () => {
+  const [sheet] = mapPublishedResultSheets(
+    [
+      {
+        academic_year_id: "year-2026",
+        academic_year: "2026/2027",
+        round: "first",
+        examination_period: "الدور الأول",
+        student_name: "طالب للاختبار",
+        subjects: [
+          {
+            subject: "العلوم",
+            coursework_score: null,
+            final_exam_score: 12.5,
+            total_score: null,
+            max_score: 20,
+            percentage: null,
+          },
+        ],
+      },
+    ],
+    [
+      {
+        academic_year_id: "year-2026",
+        round: "first",
+        status: "published",
+      },
+    ],
+  );
+
+  assert.equal(sheet.subjects[0].courseworkScore, null);
+  assert.equal(sheet.subjects[0].totalScore, null);
+  assert.equal(sheet.subjects[0].percentage, null);
+  assert.equal(
+    resultPdfFilename(sheet),
+    "Result_طالب_للاختبار_2026_2027.pdf",
+  );
+});
+
+test("published result access is identity-bound and the sheet uses A4 print CSS", async () => {
+  const migration = await readFile(
+    new URL("../supabase/migrations/014_result_publication.sql", import.meta.url),
+    "utf8",
+  );
+  const app = await readFile(new URL("../js/app.js", import.meta.url), "utf8");
+  const styles = await readFile(
+    new URL("../css/student-portal.css", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(
+    migration,
+    /create or replace function public\.student_portal_published_results\(\)[\s\S]*?v_student_id uuid := app\.current_student_portal_id\(\)/,
+  );
+  const studentResultsRpc = migration.slice(
+    migration.indexOf("create or replace function public.student_portal_published_results()"),
+    migration.indexOf("create or replace function public.student_portal_result_publication_status()"),
+  );
+  assert.match(studentResultsRpc, /where e\.student_id = v_student_id/);
+  assert.doesNotMatch(studentResultsRpc, /p_student_id/);
+  assert.match(migration, /and rp\.is_published/);
+  assert.match(migration, /tr\.status in \('approved', 'closed'\)/);
+  assert.match(migration, /when rp\.published_at is not null and not rp\.is_published\s+then 'revoked'/);
+  assert.match(migration, /'student_number', s\.student_number/);
+  assert.match(migration, /'grade_name', g\.name_ar/);
+  assert.match(app, /client\.rpc\("student_portal_published_results"\)\.abortSignal\(signal\)/);
+  assert.match(app, /client\s*\.rpc\("student_portal_result_publication_status"\)/);
+  assert.match(styles, /@page\s*\{\s*size:\s*A4/);
 });
 
 test("keeps every configured school day and period, including empty cells", () => {
