@@ -665,7 +665,7 @@ test("browser Supabase key belongs to its configured project", async () => {
 
   assert.ok(projectUrl);
   assert.ok(publicKey);
-  assert.equal(new URL(projectUrl).hostname.split(".")[0], "cmsmgaeqwlgmapqwribm");
+  assert.equal(new URL(projectUrl).hostname.split(".")[0], "zhseoxxlskuukkgvgzqp");
 
   if (publicKey.startsWith("sb_publishable_")) return;
 
