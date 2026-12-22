@@ -691,6 +691,14 @@ async function restoreSession() {
 
 function bindGlobalEvents() {
   document.addEventListener("error", handleStudentPortraitError, true);
+  app.addEventListener("close", (event) => {
+    if (!event.target?.matches("[data-result-sheet-dialog]")) return;
+    const previewKey = event.target.dataset.reportCardKey;
+    if (previewKey && reportCardPreviewUrls.has(previewKey)) {
+      URL.revokeObjectURL(reportCardPreviewUrls.get(previewKey));
+      reportCardPreviewUrls.delete(previewKey);
+    }
+  }, true);
 
   document.addEventListener("click", (event) => {
     const logoutDialog = app.querySelector("[data-logout-dialog]");
@@ -1172,6 +1180,12 @@ function renderApp() {
   } else if (resultPublicationRefreshTimer) {
     window.clearInterval(resultPublicationRefreshTimer);
     resultPublicationRefreshTimer = undefined;
+  }
+  if (
+    state.page !== "student" ||
+    state.activePanel !== "results"
+  ) {
+    revokeReportCardPreviewUrls();
   }
 }
 
