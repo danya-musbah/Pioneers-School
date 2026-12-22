@@ -23,6 +23,12 @@ import {
   resultPdfFilename,
   resultPublicationKey,
 } from "./student-result-sheets.mjs";
+import {
+  isPdfReportCard,
+  mapPublishedReportCards,
+  reportCardFilename,
+  reportCardKey,
+} from "./student-report-cards.mjs";
 
 const app = document.getElementById("app");
 const state = {
@@ -47,6 +53,7 @@ let logoutInProgress = false;
 let authStateSubscription;
 let explicitSignOutInProgress = false;
 let resultPublicationRefreshTimer;
+let reportCardPreviewUrls = new Map();
 
 function portalPageFromLocation() {
   const match = window.location.hash.match(/^#student\/([a-z-]+)$/);
@@ -690,10 +697,20 @@ function bindGlobalEvents() {
     const resultDialog = app.querySelector("[data-result-sheet-dialog]");
     if (event.target.closest("[data-result-sheet-close]")) {
       resultDialog?.close();
+      const previewKey = resultDialog?.dataset.reportCardKey;
+      if (previewKey && reportCardPreviewUrls.has(previewKey)) {
+        URL.revokeObjectURL(reportCardPreviewUrls.get(previewKey));
+        reportCardPreviewUrls.delete(previewKey);
+      }
       return;
     }
     if (event.target === resultDialog) {
       resultDialog.close();
+      const previewKey = resultDialog?.dataset.reportCardKey;
+      if (previewKey && reportCardPreviewUrls.has(previewKey)) {
+        URL.revokeObjectURL(reportCardPreviewUrls.get(previewKey));
+        reportCardPreviewUrls.delete(previewKey);
+      }
       return;
     }
     const resultAction = event.target.closest("[data-result-action]");
@@ -1558,24 +1575,31 @@ function publicationDate(value) {
 
 function renderPublishedResultList(sheets) {
   if (!sheets.length) {
-    return `<div class="result-state result-state--empty"><span class="result-state__icon"><i data-lucide="file-clock"></i></span><strong>لا توجد نتائج دراسية متاحة حالياً.</strong></div>`;
+    return `<div class="result-state result-state--empty"><span class="result-state__icon"><i data-lucide="file-clock"></i></span><strong>لا توجد صحائف دراسية منشورة حالياً.</strong></div>`;
   }
 
-  return `<div class="published-results__list">${sheets
+  return `<div class="published-results__groups">${sheets
     .map(
-      (sheet) => `
-        <article class="published-result-card">
+      (sheet) => {
+        const cardKey = reportCardKey(sheet);
+        const unsupported = !isPdfReportCard(sheet);
+        return `
+        <article class="published-result-card" data-report-card-key="${escapeHTML(cardKey)}">
           <div class="published-result-card__details">
             <span class="published-result-card__status"><i data-lucide="badge-check"></i>متاحة</span>
             <h3>${escapeHTML(sheet.academicYear)}</h3>
             <p><span>السنة الدراسية</span><strong>${escapeHTML(sheet.academicYear)}</strong></p>
             <p><span>الفصل الدراسي</span><strong>${escapeHTML(sheet.examinationPeriod)}</strong></p>
+            <p><span>الصف</span><strong>${sheet.classLabel ? escapeHTML(sheet.classLabel) : "اسم الصف غير متاح"}</strong></p>
           </div>
           <div class="published-result-card__actions">
-            <button type="button" class="result-action result-action--preview" data-result-action="preview" data-year-id="${escapeHTML(sheet.academicYearId)}" data-round="${escapeHTML(sheet.round)}"><i data-lucide="eye"></i>عرض الصحيفة</button>
-            <button type="button" class="result-action result-action--download" data-result-action="download" data-year-id="${escapeHTML(sheet.academicYearId)}" data-round="${escapeHTML(sheet.round)}"><i data-lucide="file-down"></i>تنزيل PDF</button>
+            ${unsupported
+              ? `<span class="result-state result-state--unsupported">صيغة الملف غير مدعومة للمعاينة؛ يلزم PDF.</span>`
+              : `<button type="button" class="result-action result-action--preview" data-result-action="preview" data-report-card-key="${escapeHTML(cardKey)}"><i data-lucide="eye"></i>عرض الصحيفة</button>
+                 <button type="button" class="result-action result-action--download" data-result-action="download" data-report-card-key="${escapeHTML(cardKey)}"><i data-lucide="file-down"></i>تنزيل PDF</button>`}
           </div>
-        </article>`,
+        </article>`;
+      },
     )
     .join("")}</div>`;
 }
@@ -1648,37 +1672,52 @@ function renderResultSheet(sheet) {
     </article>`;
 }
 
-async function fetchPublishedResultSheets(client) {
-  const [resultsResponse, statusResponse] = await Promise.all([
-    withRequestTimeout(
-      (signal) =>
-        client.rpc("student_portal_published_results").abortSignal(signal),
-      "student_portal_published_results",
-    ),
-    withRequestTimeout(
-      (signal) =>
-        client
-          .rpc("student_portal_result_publication_status")
-          .abortSignal(signal),
-      "student_portal_result_publication_status",
-    ),
-  ]);
-  if (resultsResponse.error) {
-    throw diagnosticError(
-      "student_portal:published_results_failed",
-      resultsResponse.error,
-    );
-  }
-  if (statusResponse.error) {
-    throw diagnosticError(
-      "student_portal:result_publication_status_failed",
-      statusResponse.error,
-    );
-  }
-  return mapPublishedResultSheets(
-    resultsResponse.data,
-    statusResponse.data,
+function isMissingReportCardRpc(error) {
+  const text = `${error?.code || ""} ${error?.message || ""}`.toLowerCase();
+  return (
+    error?.code === "PGRST202" ||
+    text.includes("student_portal_report_cards") ||
+    text.includes("could not find the function") ||
+    text.includes("does not exist")
   );
+}
+
+function revokeReportCardPreviewUrls(records = null) {
+  const keptKeys = records
+    ? new Set(records.map((record) => reportCardKey(record)))
+    : null;
+  for (const [key, url] of reportCardPreviewUrls.entries()) {
+    if (!keptKeys || !keptKeys.has(key)) {
+      URL.revokeObjectURL(url);
+      reportCardPreviewUrls.delete(key);
+    }
+  }
+}
+
+async function fetchPublishedReportCards(client) {
+  const portalResponse = await withRequestTimeout(
+    (signal) => client.rpc("student_portal_data").abortSignal(signal),
+    "student_portal_data_report_cards",
+  );
+  if (!portalResponse.error && portalResponse.data && Object.hasOwn(portalResponse.data, "published_report_cards")) {
+    return mapPublishedReportCards(portalResponse.data.published_report_cards ?? []);
+  }
+  if (portalResponse.error) {
+    logPortalDiagnostic("student_portal_data_report_cards", portalResponse.error);
+  }
+
+  const response = await withRequestTimeout(
+    (signal) =>
+      client.rpc("student_portal_report_cards").abortSignal(signal),
+    "student_portal_report_cards",
+  );
+  if (response.error) {
+    if (isMissingReportCardRpc(response.error)) {
+      throw new Error("student_portal:report_cards_rpc_missing");
+    }
+    throw diagnosticError("student_portal:report_cards_failed", response.error);
+  }
+  return mapPublishedReportCards(response.data ?? []);
 }
 
 async function loadPublishedResultList({ quiet = false } = {}) {
@@ -1692,7 +1731,7 @@ async function loadPublishedResultList({ quiet = false } = {}) {
   try {
     const client = await getSupabaseClient();
     if (!client) throw new Error("student_portal:supabase_unavailable");
-    const sheets = await fetchPublishedResultSheets(client);
+    const cards = await fetchPublishedReportCards(client);
     if (
       !container.isConnected ||
       state.page !== "student" ||
@@ -1703,21 +1742,24 @@ async function loadPublishedResultList({ quiet = false } = {}) {
     const dialog = app.querySelector("[data-result-sheet-dialog]");
     if (
       dialog?.open &&
-      !sheets.some(
-        (sheet) =>
-          resultPublicationKey(sheet.academicYearId, sheet.round) ===
-          resultPublicationKey(dialog.dataset.yearId, dialog.dataset.round),
+      !cards.some((card) =>
+        reportCardKey(card) === dialog.dataset.reportCardKey,
       )
     ) {
       dialog.close();
       const content = dialog.querySelector("[data-result-sheet-content]");
       if (content) content.replaceChildren();
     }
-    container.innerHTML = renderPublishedResultList(sheets);
+    revokeReportCardPreviewUrls(cards);
+    container.innerHTML = renderPublishedResultList(cards);
   } catch (error) {
-    logPortalDiagnostic("student_published_results", error);
+    logPortalDiagnostic("student_report_cards", error);
     if (container.isConnected) {
-      container.innerHTML = renderResultError();
+      if (error instanceof Error && error.message === "student_portal:report_cards_rpc_missing") {
+        container.innerHTML = `<div class="result-state result-state--error" role="alert"><i data-lucide="cloud-alert"></i><strong>صحيفتي الدراسية غير متاحة في النشر الحالي.</strong><p>يتطلب عرض الصحائف نشر إجراء الإدارة المتوافق 015 و016 لقاعدة البيانات. لم يتم تهيئة هذه الوظيفة من بوابة الطالب.</p></div>`;
+      } else {
+        container.innerHTML = renderResultError();
+      }
       const dialog = app.querySelector("[data-result-sheet-dialog]");
       if (dialog?.open) {
         dialog.close();
@@ -1731,8 +1773,7 @@ async function loadPublishedResultList({ quiet = false } = {}) {
 }
 
 async function handleResultSheetAction(button) {
-  const yearId = button.dataset.yearId || "";
-  const round = button.dataset.round || "";
+  const cardKey = button.dataset.reportCardKey || "";
   const dialog = app.querySelector("[data-result-sheet-dialog]");
   const content = dialog?.querySelector("[data-result-sheet-content]");
   if (!dialog || !content) return;
@@ -1745,49 +1786,56 @@ async function handleResultSheetAction(button) {
   try {
     const client = await getSupabaseClient();
     if (!client) throw new Error("student_portal:supabase_unavailable");
-    const sheets = await fetchPublishedResultSheets(client);
-    const requestedKey = resultPublicationKey(yearId, round);
-    const sheet = sheets.find(
-      (item) =>
-        resultPublicationKey(item.academicYearId, item.round) ===
-        requestedKey,
-    );
-    if (!sheet) {
+    const cards = await fetchPublishedReportCards(client);
+    const card = cards.find((item) => reportCardKey(item) === cardKey);
+    if (!card) {
       await loadPublishedResultList();
       return;
     }
+    if (!isPdfReportCard(card)) {
+      content.innerHTML = `<div class="result-state result-state--error" role="alert"><strong>صيغة الملف غير مدعومة للمعاينة.</strong><p>تظهر صحائف البوابة بصيغة PDF فقط.</p></div>`;
+      dialog.dataset.reportCardKey = reportCardKey(card);
+      dialog.showModal();
+      return;
+    }
 
-    dialog.dataset.yearId = sheet.academicYearId;
-    dialog.dataset.round = sheet.round;
-    content.innerHTML = renderResultSheet(sheet);
-    dialog.showModal();
-    refreshIcons();
+    const storageResponse = await withRequestTimeout(
+      (signal) =>
+        client.storage
+          .from(card.bucket)
+          .download(card.storagePath),
+      "report_card_storage_download",
+    );
+    if (storageResponse.error || !(storageResponse.data instanceof Blob)) {
+      throw storageResponse.error || new Error("student_portal:report_card_blob_unavailable");
+    }
+    const pdfBlob =
+      storageResponse.data.type === "application/pdf"
+        ? storageResponse.data
+        : new Blob([storageResponse.data], { type: "application/pdf" });
+    const previewUrl = URL.createObjectURL(pdfBlob);
+    revokeReportCardPreviewUrls([card]);
+    reportCardPreviewUrls.set(reportCardKey(card), previewUrl);
+    dialog.dataset.reportCardKey = reportCardKey(card);
 
     if (action === "download") {
-      if (typeof window.print !== "function") {
-        content.insertAdjacentHTML(
-          "afterbegin",
-          `<p class="result-sheet__print-error" role="alert">تعذر فتح نافذة الطباعة في هذا المتصفح.</p>`,
-        );
-        return;
-      }
-      const previousTitle = document.title;
-      const filename = resultPdfFilename(sheet);
-      const restoreTitle = () => {
-        document.title = previousTitle;
-      };
-      window.addEventListener("afterprint", restoreTitle, { once: true });
-      document.title = filename.replace(/\.pdf$/i, "");
-      if (document.fonts?.ready) await document.fonts.ready;
-      window.print();
-      window.setTimeout(restoreTitle, 60000);
+      const downloadUrl = URL.createObjectURL(pdfBlob);
+      const anchor = document.createElement("a");
+      anchor.href = downloadUrl;
+      anchor.download = reportCardFilename(card);
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+    } else {
+      content.innerHTML = `<iframe class="report-card-preview" src="${previewUrl}" title="معاينة ${escapeHTML(card.academicYear)} - ${escapeHTML(card.examinationPeriod)}" loading="lazy"></iframe>`;
+      dialog.showModal();
     }
   } catch (error) {
-    logPortalDiagnostic("student_result_sheet", error);
-    content.innerHTML = `<div class="result-state result-state--error" role="alert"><strong>تعذر فتح صحيفة النتيجة حالياً.</strong><p>حدّث القائمة وحاول مرة أخرى.</p></div>`;
-    if (dialog.open) dialog.close();
-    const list = app.querySelector("[data-published-results]");
-    if (list?.isConnected) list.innerHTML = renderResultError();
+    logPortalDiagnostic("student_report_card_preview", error);
+    content.innerHTML = `<div class="result-state result-state--error" role="alert"><strong>تعذر تحميل ملف الصحيفة حالياً.</strong><p>تمت إعادة التحقق من صلاحية الوصول؛ حاول مرة أخرى أو راجع النشر لدى الإدارة.</p></div>`;
+    dialog.dataset.reportCardKey = cardKey;
+    dialog.showModal();
     refreshIcons();
   } finally {
     if (button.isConnected) {
@@ -2138,7 +2186,7 @@ function renderPortalPageMarkup(page, student) {
   if (page === "results") {
     return `
       <section class="portal-page study-page" aria-labelledby="portal-page-title">
-        ${renderStudyPageHeading("ثمار التعلّم", "النتائج الدراسية", "الصحائف التي نشرتها إدارة المدرسة لحسابك الدراسي.", studentArtwork.pages.results, studentFloatingIcons.achievement)}
+        ${renderStudyPageHeading("صحيفتي الدراسية", "صحيفتي الدراسية", "الصحائف المنشورة لحسابك الدراسي، مع معاينة وتنزيل PDF.", studentArtwork.pages.results, studentFloatingIcons.achievement)}
         <div class="published-results" data-published-results aria-live="polite">
           ${renderResultLoading()}
         </div>

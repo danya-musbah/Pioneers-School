@@ -10,6 +10,12 @@ import {
   resultPdfFilename,
 } from "../js/student-result-sheets.mjs";
 import { normalizeStudentGender } from "../js/student-artwork.js";
+import {
+  isPdfReportCard,
+  mapPublishedReportCards,
+  reportCardFilename,
+  reportCardKey,
+} from "../js/student-report-cards.mjs";
 
 const currentSunday = new Date(2026, 9, 18, 12);
 
