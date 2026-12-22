@@ -12,3 +12,6 @@ verify_jwt = false
 
 [functions.student-avatar]
 verify_jwt = true
+
+[functions.student-report-card-pdf]
+verify_jwt = true

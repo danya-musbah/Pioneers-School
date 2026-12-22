@@ -11,9 +11,9 @@ import {
 } from "../js/student-result-sheets.mjs";
 import { normalizeStudentGender } from "../js/student-artwork.js";
 import {
-  isPdfReportCard,
   mapPublishedReportCards,
   reportCardFilename,
+  reportCardFormat,
   reportCardKey,
 } from "../js/student-report-cards.mjs";
 
@@ -52,9 +52,37 @@ test("maps and groups published report cards without inventing class labels", ()
   assert.equal(cards[0].classId, "class-a");
   assert.equal(cards[0].classLabel, "");
   assert.equal(cards[1].classId, "class-b");
-  assert.equal(isPdfReportCard(cards[0]), true);
-  assert.equal(reportCardFilename(cards[0]), "report-1.pdf");
+  assert.equal(reportCardFormat(cards[0]), "pdf");
+  assert.equal(
+    reportCardFilename(cards[0]),
+    "صحيفة_النتيجة_2026-2027_الدور_الأول.pdf",
+  );
   assert.equal(reportCardKey(cards[0]), "year-2026:class-a:first:attachment-1");
+});
+
+test("detects PDF and DOCX by extension and MIME type, preferring file extensions", () => {
+  const record = {
+    originalName: "result.docx",
+    mimeType:
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  };
+  assert.equal(reportCardFormat(record), "docx");
+  assert.equal(
+    reportCardFormat({ originalName: "result.docx", mimeType: "application/octet-stream" }),
+    "docx",
+  );
+  assert.equal(
+    reportCardFormat({ originalName: "result.pdf", mimeType: "application/pdf" }),
+    "pdf",
+  );
+  assert.equal(
+    reportCardFormat({ originalName: "result.docx", mimeType: "application/pdf" }),
+    "docx",
+  );
+  assert.equal(
+    reportCardFormat({ originalName: "result.doc", mimeType: "application/msword" }),
+    "unsupported",
+  );
 });
 
 test("excludes unpublished, deleted, manual-review, and incomplete report cards", () => {
@@ -345,6 +373,34 @@ test("report cards use narrow identity-bound RPC and authenticated Storage witho
   assert.doesNotMatch(app, /service[_-]?role|SUPABASE_SERVICE_ROLE_KEY|serviceRole/i);
   assert.doesNotMatch(app, /from\(["'](?:attachments|result_publications|result_report_cards|student_enrollments)["']\)/);
   assert.match(reportCards, /application\/pdf/);
+});
+
+test("DOCX conversion is server-side, identity-bound, uncached, and preserves PDF originals", async () => {
+  const app = await readFile(new URL("../js/app.js", import.meta.url), "utf8");
+  const conversion = await readFile(
+    new URL(
+      "../supabase/functions/student-report-card-pdf/index.ts",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const config = await readFile(
+    new URL("../supabase/config.toml", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(app, /client\.storage\.from\(card\.bucket\)\.download\(card\.storagePath\)/);
+  assert.match(app, /student-report-card-pdf/);
+  assert.match(app, /DOCX.*PDF|application\/pdf/);
+  assert.match(conversion, /caller\.rpc\(\s*"student_portal_report_cards"/);
+  assert.match(conversion, /\.from\(record\.bucket\)\s*\.download\(record\.storage_path\)/);
+  assert.match(conversion, /payload\?\.attachment_id/);
+  assert.doesNotMatch(conversion, /payload\.storage_path|payload\.bucket/);
+  assert.match(conversion, /DOCX_CONVERTER_AUTHORIZATION/);
+  assert.match(conversion, /"Cache-Control": "no-store, private"/);
+  assert.match(conversion, /hasZipSignature/);
+  assert.match(conversion, /hasPdfSignature/);
+  assert.match(config, /\[functions\.student-report-card-pdf\]\s*verify_jwt = true/);
 });
 
 test("published result access is identity-bound and the sheet uses A4 print CSS", async () => {

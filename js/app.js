@@ -24,9 +24,9 @@ import {
   resultPublicationKey,
 } from "./student-result-sheets.mjs";
 import {
-  isPdfReportCard,
   mapPublishedReportCards,
   reportCardFilename,
+  reportCardFormat,
   reportCardKey,
 } from "./student-report-cards.mjs";
 
@@ -1596,7 +1596,8 @@ function renderPublishedResultList(sheets) {
     .map(
       (sheet) => {
         const cardKey = reportCardKey(sheet);
-        const unsupported = !isPdfReportCard(sheet);
+        const format = reportCardFormat(sheet);
+        const unsupported = format === "unsupported";
         return `
         <article class="published-result-card" data-report-card-key="${escapeHTML(cardKey)}">
           <div class="published-result-card__details">
@@ -1608,7 +1609,7 @@ function renderPublishedResultList(sheets) {
           </div>
           <div class="published-result-card__actions">
             ${unsupported
-              ? `<span class="result-state result-state--unsupported">صيغة الملف غير مدعومة للمعاينة؛ يلزم PDF.</span>`
+              ? `<span class="result-state result-state--unsupported">صيغة الملف غير مدعومة للمعاينة أو التنزيل.</span>`
               : `<button type="button" class="result-action result-action--preview" data-result-action="preview" data-report-card-key="${escapeHTML(cardKey)}"><i data-lucide="eye"></i>عرض الصحيفة</button>
                  <button type="button" class="result-action result-action--download" data-result-action="download" data-report-card-key="${escapeHTML(cardKey)}"><i data-lucide="file-down"></i>تنزيل PDF</button>`}
           </div>
@@ -1706,6 +1707,101 @@ function revokeReportCardPreviewUrls(records = null) {
       reportCardPreviewUrls.delete(key);
     }
   }
+}
+
+function releaseReportCardPreviewUrl(key) {
+  const url = reportCardPreviewUrls.get(key);
+  if (!url) return;
+  URL.revokeObjectURL(url);
+  reportCardPreviewUrls.delete(key);
+}
+
+function isPdfBlob(blob) {
+  return blob
+    .slice(0, 1024)
+    .arrayBuffer()
+    .then((buffer) => new TextDecoder().decode(buffer).includes("%PDF-"));
+}
+
+async function fetchReportCardPdf(client, card, format) {
+  let blob;
+  if (format === "pdf") {
+    const response = await withRequestTimeout(
+      () => client.storage.from(card.bucket).download(card.storagePath),
+      "report_card_storage_download",
+    );
+    if (response.error || !(response.data instanceof Blob)) {
+      throw new Error("student_portal:report_card_file_unavailable");
+    }
+    blob = response.data;
+  } else if (format === "docx") {
+    const { data: sessionData, error: sessionError } =
+      await client.auth.getSession();
+    const accessToken = sessionData?.session?.access_token;
+    if (sessionError || !accessToken) {
+      throw new Error("student_portal:session_expired");
+    }
+    const response = await withRequestTimeout(
+      (signal) =>
+        fetch(
+          `${supabaseConfig.url}/functions/v1/student-report-card-pdf`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              apikey: supabaseConfig.anonKey,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ attachment_id: card.attachmentId }),
+            signal,
+          },
+        ),
+      "report_card_conversion",
+    );
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      const knownCodes = new Set([
+        "docx_corrupt",
+        "conversion_failed",
+        "report_card_file_unavailable",
+        "report_card_not_authorized",
+        "report_card_format_unsupported",
+        "conversion_unavailable",
+      ]);
+      const errorCode = knownCodes.has(errorData?.error)
+        ? errorData.error
+        : "conversion_failed";
+      throw new Error(`student_portal:${errorCode}`);
+    }
+    blob = await response.blob();
+  } else {
+    throw new Error("student_portal:report_card_format_unsupported");
+  }
+
+  if (!(blob instanceof Blob) || !(await isPdfBlob(blob))) {
+    throw new Error(
+      format === "docx"
+        ? "student_portal:docx_corrupt"
+        : "student_portal:report_card_format_unsupported",
+    );
+  }
+  return blob.type === "application/pdf"
+    ? blob
+    : new Blob([blob], { type: "application/pdf" });
+}
+
+function reportCardErrorText(error) {
+  const messages = {
+    "student_portal:docx_corrupt": "تعذر قراءة ملف Word؛ قد يكون تالفًا أو غير مكتمل.",
+    "student_portal:conversion_failed": "تعذر تحويل ملف Word إلى PDF. يرجى المحاولة لاحقًا أو التواصل مع المدرسة.",
+    "student_portal:report_card_file_unavailable": "تعذر استرجاع الصحيفة. قد يكون النشر سُحب أو الملف غير متاح.",
+    "student_portal:report_card_not_authorized": "لم يعد لديك إذن للوصول إلى هذه الصحيفة. حدّث قائمة الصحائف.",
+    "student_portal:report_card_format_unsupported": "صيغة ملف الصحيفة غير مدعومة. يمكن عرض ملفات PDF وDOCX فقط.",
+    "student_portal:conversion_unavailable": "خدمة تحويل ملفات Word غير مهيأة حاليًا. يرجى التواصل مع المدرسة.",
+    "student_portal:session_expired": "انتهت جلسة الدخول. سجّل الدخول مجددًا ثم حاول مرة أخرى.",
+  };
+  return messages[error instanceof Error ? error.message : ""] ||
+    "تعذر تحميل ملف الصحيفة حاليًا. يرجى المحاولة مرة أخرى.";
 }
 
 async function fetchPublishedReportCards(client) {
@@ -1806,30 +1902,15 @@ async function handleResultSheetAction(button) {
       await loadPublishedResultList();
       return;
     }
-    if (!isPdfReportCard(card)) {
-      content.innerHTML = `<div class="result-state result-state--error" role="alert"><strong>صيغة الملف غير مدعومة للمعاينة.</strong><p>تظهر صحائف البوابة بصيغة PDF فقط.</p></div>`;
+    const format = reportCardFormat(card);
+    if (format === "unsupported") {
+      content.innerHTML = `<div class="result-state result-state--error" role="alert"><strong>صيغة ملف الصحيفة غير مدعومة.</strong><p>يمكن عرض ملفات PDF وDOCX فقط.</p></div>`;
       dialog.dataset.reportCardKey = reportCardKey(card);
       dialog.showModal();
       return;
     }
 
-    const storageResponse = await withRequestTimeout(
-      (signal) =>
-        client.storage
-          .from(card.bucket)
-          .download(card.storagePath),
-      "report_card_storage_download",
-    );
-    if (storageResponse.error || !(storageResponse.data instanceof Blob)) {
-      throw storageResponse.error || new Error("student_portal:report_card_blob_unavailable");
-    }
-    const pdfBlob =
-      storageResponse.data.type === "application/pdf"
-        ? storageResponse.data
-        : new Blob([storageResponse.data], { type: "application/pdf" });
-    const previewUrl = URL.createObjectURL(pdfBlob);
-    revokeReportCardPreviewUrls([card]);
-    reportCardPreviewUrls.set(reportCardKey(card), previewUrl);
+    const pdfBlob = await fetchReportCardPdf(client, card, format);
     dialog.dataset.reportCardKey = reportCardKey(card);
 
     if (action === "download") {
@@ -1842,12 +1923,16 @@ async function handleResultSheetAction(button) {
       anchor.remove();
       window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
     } else {
+      const cardKey = reportCardKey(card);
+      releaseReportCardPreviewUrl(cardKey);
+      const previewUrl = URL.createObjectURL(pdfBlob);
+      reportCardPreviewUrls.set(cardKey, previewUrl);
       content.innerHTML = `<iframe class="report-card-preview" src="${previewUrl}" title="معاينة ${escapeHTML(card.academicYear)} - ${escapeHTML(card.examinationPeriod)}" loading="lazy"></iframe>`;
       dialog.showModal();
     }
   } catch (error) {
     logPortalDiagnostic("student_report_card_preview", error);
-    content.innerHTML = `<div class="result-state result-state--error" role="alert"><strong>تعذر تحميل ملف الصحيفة حالياً.</strong><p>تمت إعادة التحقق من صلاحية الوصول؛ حاول مرة أخرى أو راجع النشر لدى الإدارة.</p></div>`;
+    content.innerHTML = `<div class="result-state result-state--error" role="alert"><strong>${escapeHTML(reportCardErrorText(error))}</strong><p>لم يتم عرض مستند فارغ. حدّث القائمة ثم أعد المحاولة إن استمر النشر.</p></div>`;
     dialog.dataset.reportCardKey = cardKey;
     dialog.showModal();
     refreshIcons();

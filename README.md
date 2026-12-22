@@ -29,7 +29,7 @@ The repository also contains a broader school-information schema and server-side
 | --- | --- | --- |
 | Public site | Arabic school information, stages, portal overview, FAQ, and contact links | Implemented in the static front end; no browser automation is included |
 | Student sign-in | Student number and password form; `student-login` Edge Function resolves the student account and returns an Auth session | Source is present; live Supabase sign-in is unverified |
-| Student portal | Summary, profile, attendance, fees, timetable, and an educational-links page; published result sheets have period listing, preview, and print-to-PDF | Result RPCs and UI are implemented locally; live publication/revocation and PDF rendering are unverified; educational links currently map to an empty list |
+| Student portal | Summary, profile, attendance, fees, timetable, and an educational-links page; published report cards support original PDF preview/download and server-converted DOCX preview/download | Report-card RPC and UI are implemented; live authorization, conversion fidelity, and PDF rendering require a deployed private converter and authenticated testing; educational links currently map to an empty list |
 | Session behavior | Restore a saved session, confirm linked student identity, navigate by portal page, and sign out | Source is present; browser/Auth integration is unverified |
 | Student portrait | Optional private photo retrieval through a short-lived signed Storage URL, with local artwork fallbacks | Source and static checks are present; live Storage behavior is unverified |
 | Management APIs | Edge Functions for staff user administration and student app access/account issuance | Server-side code exists; no consuming management UI is present in this repository |
@@ -44,17 +44,20 @@ flowchart LR
     Login["student-login<br/>Supabase Edge Function"]
     Auth["Supabase Auth"]
     RPC["Authenticated RPCs<br/>student_portal_session<br/>student_portal_data"]
-    Results["Published result RPCs<br/>student_portal_published_results<br/>student_portal_result_publication_status"]
+    Results["Published report-card RPC<br/>student_portal_report_cards"]
     DB[("PostgreSQL<br/>student and school records")]
     Identity["student_portal_identity RPC"]
     Avatar["student-avatar<br/>Supabase Edge Function"]
+    Converter["student-report-card-pdf<br/>Supabase Edge Function"]
+    DOCX["Private authenticated<br/>DOCX-to-PDF converter"]
     Storage[("Private photos bucket")]
+    Attachments[("Private attachments bucket")]
 
     Browser -->|"student number + password"| Login
     Login -->|"resolve account and sign in"| Auth
     Login -->|"session tokens"| Browser
     Browser -->|"authenticated RPC calls"| RPC
-    Browser -->|"fresh request on results view and actions"| Results
+    Browser -->|"fresh report-card listing"| Results
     RPC --> DB
     Results --> DB
     Browser -->|"bearer session"| Avatar
@@ -62,13 +65,19 @@ flowchart LR
     Identity --> DB
     Avatar -->|"signed URL"| Storage
     Avatar -->|"short-lived image URL"| Browser
+    Browser -->|"authenticated attachment ID only"| Converter
+    Converter -->|"identity-bound RPC + Storage RLS"| Results
+    Converter -->|"current published DOCX"| Attachments
+    Converter -->|"server-only authenticated conversion"| DOCX
+    DOCX -->|"PDF, no-store"| Converter
+    Converter -->|"PDF Blob"| Browser
 ```
 
-The browser calls the student login and avatar functions, plus the `student_portal_session`, `student_portal_data`, and `student_portal_identity` RPCs. Server-side functions use Supabase configuration supplied to their runtime. The `service_role` key must never be placed in browser configuration.
+The browser calls the student login, avatar, and report-card PDF functions, plus the `student_portal_session`, `student_portal_data`, and `student_portal_identity` RPCs. Server-side functions use Supabase configuration supplied to their runtime. The `service_role` key must never be placed in browser configuration.
 
 ## Technology
 
-- **Browser:** HTML5, CSS, JavaScript ES modules, responsive layouts, RTL presentation, and reduced-motion styles. Result sheets use browser-native print-to-PDF for selectable/vector text and A4 page sizing rather than screenshot conversion.
+- **Browser:** HTML5, CSS, JavaScript ES modules, responsive layouts, RTL presentation, and reduced-motion styles. Published PDF sheets are previewed/downloaded directly; DOCX sheets are converted server-side to PDF and previewed/downloaded as PDF.
 - **Data and identity:** Supabase Auth, PostgreSQL, Row Level Security (RLS), PostgREST RPCs, and private Supabase Storage.
 - **Server functions:** TypeScript/Deno Edge Functions importing `@supabase/supabase-js` from `esm.sh`.
 - **External browser assets:** Lucide icons from unpkg and the Tajawal font from Google Fonts.
@@ -86,7 +95,7 @@ Open <http://localhost:8000>. The public site can render without a configured Su
 
 ## Configure Supabase
 
-The repository contains SQL migrations through `014_result_publication.sql` in [`supabase/migrations/`](supabase/migrations/) and configuration for five Edge Functions in [`supabase/config.toml`](supabase/config.toml). The publication migration adds the results publication contract consumed by the portal; apply it to the shared Supabase project before deploying the website.
+The repository contains SQL migrations through `016_report_card_publication.sql` in [`supabase/migrations/`](supabase/migrations/) and configuration for six Edge Functions in [`supabase/config.toml`](supabase/config.toml). The deployed database must have the compatible report-card publication contract (`015` and `016`) before publishing report cards; migrations are managed by the database owner.
 
 1. Install and authenticate the Supabase CLI, then link a project and apply the migrations:
 
@@ -95,11 +104,20 @@ The repository contains SQL migrations through `014_result_publication.sql` in [
    supabase db push
    ```
 
-   Confirm the shared project has the `result_publications` table and the student RPCs `student_portal_published_results()` and `student_portal_result_publication_status()` before releasing the portal. The administration workflow must publish/revoke through the existing `set_result_publication(...)` contract; the Pioneer School portal never creates or changes publication state.
+   Confirm the shared project has the `result_publications` table and the identity-bound `student_portal_report_cards()` RPC before releasing report cards. The administration workflow must publish/revoke through its existing contract; the Pioneer School portal never creates or changes publication state.
 
-2. Set the project URL and public anon/publishable key in [`js/supabase-config.js`](js/supabase-config.js). Those browser values are public; never put a `service_role` key in this file.
-3. For server functions, provide `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `CORS_ALLOWED_ORIGINS` as server-side secrets. The checked-in [`.env.example`](.env.example) contains placeholders, not working credentials. Keep any local `.env` out of version control.
-4. The deployed Pages origin `https://pioneers-school.pages.dev` is allowed by the browser-facing Edge Functions. Include it in `CORS_ALLOWED_ORIGINS` (along with any custom production domains) and deploy the student and username authentication functions:
+2. DOCX conversion requires a private DOCX-to-PDF service compatible with Gotenberg's LibreOffice endpoint (`POST /forms/libreoffice/convert`, multipart field `files`, PDF response). The Supabase Edge Function authenticates the student, resolves the attachment from `student_portal_report_cards()`, retrieves it through the student's Storage RLS, and calls the converter without exposing the source path to the browser. Configure the full HTTPS converter route and a server-only authorization value:
+
+   ```powershell
+   supabase secrets set --project-ref <PROJECT_REF> DOCX_CONVERTER_URL=https://<private-converter-gateway>/forms/libreoffice/convert DOCX_CONVERTER_AUTHORIZATION="Bearer <gateway-token>"
+   supabase functions deploy student-report-card-pdf
+   ```
+
+   Host the converter yourself or use an already-approved private service. Gotenberg itself does not provide API-key authentication; place it behind an HTTPS gateway that enforces the configured authorization header, and do not expose an unauthenticated converter. Configure the converter and gateway not to retain, cache, or log document bodies. The Edge Function does not cache converted PDFs, leaves the original DOCX in Storage unchanged, and returns conversion results with `no-store`. PDF originals bypass conversion. No paid vendor, new database table, or browser-side document-conversion library is included.
+
+3. Set the project URL and public anon/publishable key in [`js/supabase-config.js`](js/supabase-config.js). Those browser values are public; never put a `service_role` key in this file.
+4. For server functions, provide `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` only where already required by existing administrative functions, and `CORS_ALLOWED_ORIGINS` as server-side secrets. `DOCX_CONVERTER_URL` and `DOCX_CONVERTER_AUTHORIZATION` are required for DOCX conversion and must remain server-side. The checked-in [`.env.example`](.env.example) contains placeholders, not working credentials. Keep any local `.env` out of version control.
+5. The deployed Pages origin `https://pioneers-school.pages.dev` is allowed by the browser-facing Edge Functions. Include it in `CORS_ALLOWED_ORIGINS` (along with any custom production domains) and deploy the student and username authentication functions:
 
    ```powershell
    supabase secrets set --project-ref <PROJECT_REF> CORS_ALLOWED_ORIGINS=https://pioneers-school.pages.dev
@@ -110,7 +128,7 @@ The repository contains SQL migrations through `014_result_publication.sql` in [
 
    `student-app-access` and `admin-user-management` are additional server APIs. Deploy and expose them only as needed by an authorized client; no such client UI is included here.
 
-5. Create and enable student accounts through an authorized management workflow. The Auth user must be linked to the corresponding `student_app_accounts` row and eligible student record.
+6. Create and enable student accounts through an authorized management workflow. The Auth user must be linked to the corresponding `student_app_accounts` row and eligible student record.
 
 For local Edge Function serving, create a local `.env` from the placeholders, supply valid test-project values, and run:
 

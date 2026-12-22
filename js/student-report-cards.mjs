@@ -8,24 +8,38 @@ export function reportCardKey(record) {
   return `${text(record.academicYearId)}:${text(record.classId)}:${text(record.round)}:${text(record.attachmentId)}`;
 }
 
-export function isPdfReportCard(record) {
+export function reportCardFormat(record) {
   const mimeType = text(record.mimeType).toLowerCase();
   const name = text(record.originalName).toLowerCase();
-  return mimeType === "application/pdf" || name.endsWith(".pdf");
+  const extensionFormat = name.endsWith(".pdf")
+    ? "pdf"
+    : name.endsWith(".docx")
+      ? "docx"
+      : "";
+  const mimeFormat =
+    mimeType === "application/pdf"
+      ? "pdf"
+      : mimeType ===
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        ? "docx"
+        : "";
+
+  return extensionFormat || mimeFormat || "unsupported";
+}
+
+export function isPdfReportCard(record) {
+  return reportCardFormat(record) === "pdf";
 }
 
 export function reportCardFilename(record) {
   const clean = (value) =>
     text(value)
       .replace(/[^\p{L}\p{N}_-]+/gu, "_")
+      .replace(/_+/g, "_")
       .replace(/^_+|_+$/g, "");
-  const originalName = text(record.originalName);
-  if (originalName && originalName.toLowerCase().endsWith(".pdf")) {
-    return originalName;
-  }
-  const year = clean(record.academicYear) || "Academic_Year";
-  const period = clean(record.examinationPeriod) || "Report_Card";
-  return `${period}_${year}.pdf`;
+  const year = clean(text(record.academicYear).replace(/\//g, "-")) || "عام_دراسي";
+  const period = clean(record.examinationPeriod) || "دور_امتحاني";
+  return `صحيفة_النتيجة_${year}_${period}.pdf`;
 }
 
 export function mapPublishedReportCards(records) {
