@@ -93,7 +93,7 @@ function logPipeline(
   const cause = error instanceof Error ? error : null;
   console.error("[student-report-card-pdf]", {
     stage,
-    result_record_id: record?.attachment_id || "",
+    report_card_attachment_id: record?.attachment_id || "",
     original_file_extension: extensionOf(record?.original_name),
     mime_type: record?.mime_type || "",
     ...details,

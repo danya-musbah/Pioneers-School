@@ -400,6 +400,13 @@ test("DOCX conversion is server-side, identity-bound, uncached, and preserves PD
   assert.match(conversion, /"Cache-Control": "no-store, private"/);
   assert.match(conversion, /hasZipSignature/);
   assert.match(conversion, /hasPdfSignature/);
+  assert.match(conversion, /response_content_type/);
+  assert.match(conversion, /pdf_size_bytes/);
+  assert.match(conversion, /safeErrorText/);
+  assert.match(app, /conversion_endpoint_unavailable/);
+  assert.match(app, /pdf_preview_failed/);
+  assert.match(app, /data-result-action="\$\{escapeHTML\(action\)\}"/);
+  assert.match(app, /storage_download_failed/);
   assert.match(config, /\[functions\.student-report-card-pdf\]\s*verify_jwt = true/);
 });
 

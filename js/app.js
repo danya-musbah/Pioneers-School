@@ -1733,7 +1733,7 @@ function logReportCardPipeline(stage, card, details = {}, error = null) {
   const cause = error?.cause || error;
   console.error("[student-report-card]", {
     stage,
-    result_record_id: card?.attachmentId || "",
+    report_card_attachment_id: card?.attachmentId || "",
     original_file_extension:
       card?.originalName?.match(/\.([^.]+)$/)?.[1]?.toLowerCase() || "",
     mime_type: card?.mimeType || "",
@@ -1742,6 +1742,9 @@ function logReportCardPipeline(stage, card, details = {}, error = null) {
       ? {
           error_message: sanitizedDiagnosticText(cause.message),
           error_stack: sanitizedDiagnosticText(cause.stack),
+          ...(cause !== error && error?.message
+            ? { application_error: sanitizedDiagnosticText(error.message) }
+            : {}),
         }
       : {}),
   });
