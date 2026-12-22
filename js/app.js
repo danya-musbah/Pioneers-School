@@ -1589,7 +1589,7 @@ function publicationDate(value) {
 
 function renderPublishedResultList(sheets) {
   if (!sheets.length) {
-    return `<div class="result-state result-state--empty"><span class="result-state__icon"><i data-lucide="file-clock"></i></span><strong>لا توجد صحائف دراسية منشورة حالياً.</strong></div>`;
+    return `<div class="result-state result-state--empty"><span class="result-state__icon"><i data-lucide="file-clock"></i></span><strong>لا توجد صحائف منشورة حتى الآن.</strong><p>ستظهر نتائجك الدراسية هنا عند اعتمادها ونشرها من المدرسة.</p></div>`;
   }
 
   return `<div class="published-results__groups">${sheets
@@ -1600,13 +1600,18 @@ function renderPublishedResultList(sheets) {
         const unsupported = format === "unsupported";
         return `
         <article class="published-result-card" data-report-card-key="${escapeHTML(cardKey)}">
-          <div class="published-result-card__details">
-            <span class="published-result-card__status"><i data-lucide="badge-check"></i>متاحة</span>
-            <h3>${escapeHTML(sheet.academicYear)}</h3>
-            <p><span>السنة الدراسية</span><strong>${escapeHTML(sheet.academicYear)}</strong></p>
-            <p><span>الفصل الدراسي</span><strong>${escapeHTML(sheet.examinationPeriod)}</strong></p>
-            <p><span>الصف</span><strong>${sheet.classLabel ? escapeHTML(sheet.classLabel) : "اسم الصف غير متاح"}</strong></p>
-          </div>
+          <header class="published-result-card__header">
+            <span class="published-result-card__icon" aria-hidden="true"><i data-lucide="file-text"></i></span>
+            <div class="published-result-card__details">
+              <span class="published-result-card__status"><i data-lucide="badge-check"></i>منشورة</span>
+              <h3>${escapeHTML(sheet.academicYear)}</h3>
+            </div>
+          </header>
+          <dl class="published-result-card__metadata">
+            <div><dt>السنة الدراسية</dt><dd>${escapeHTML(sheet.academicYear)}</dd></div>
+            <div><dt>الفترة الامتحانية</dt><dd>${escapeHTML(sheet.examinationPeriod)}</dd></div>
+            <div class="published-result-card__class"><dt>الصف</dt><dd>${escapeHTML(sheet.classLabel)}</dd></div>
+          </dl>
           <div class="published-result-card__actions">
             ${unsupported
               ? `<span class="result-state result-state--unsupported">صيغة الملف غير مدعومة للمعاينة أو التنزيل.</span>`
@@ -1970,6 +1975,8 @@ async function loadPublishedResultList({ quiet = false } = {}) {
     if (container.isConnected) {
       if (error instanceof Error && error.message === "student_portal:report_cards_rpc_missing") {
         container.innerHTML = `<div class="result-state result-state--error" role="alert"><i data-lucide="cloud-alert"></i><strong>صحيفتي الدراسية غير متاحة في النشر الحالي.</strong><p>يتطلب عرض الصحائف نشر إجراء الإدارة المتوافق 015 و016 لقاعدة البيانات. لم يتم تهيئة هذه الوظيفة من بوابة الطالب.</p></div>`;
+      } else if (error instanceof Error && error.message === "student_portal:report_card_class_name_missing") {
+        container.innerHTML = `<div class="result-state result-state--error" role="alert"><i data-lucide="cloud-alert"></i><strong>تعذر عرض الصف الدراسي لصحيفة النتيجة.</strong><p>تحتاج خدمة النتائج إلى تحديث بيانات الصف المرتبطة بكل صحيفة؛ لم يتم استبدالها ببيانات الصف الحالي للطالب.</p></div>`;
       } else {
         container.innerHTML = renderResultError();
       }

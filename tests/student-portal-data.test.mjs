@@ -19,12 +19,13 @@ import {
 
 const currentSunday = new Date(2026, 9, 18, 12);
 
-test("maps and groups published report cards without inventing class labels", () => {
+test("maps published report cards with their database class labels", () => {
   const cards = mapPublishedReportCards([
     {
       academic_year_id: "year-2026",
       academic_year: "2026/2027",
       class_id: "class-b",
+      class_name: "الصف الأول الابتدائي - ب",
       round: "second",
       examination_period: "الدور الثاني",
       attachment_id: "attachment-2",
@@ -38,6 +39,7 @@ test("maps and groups published report cards without inventing class labels", ()
       academic_year_id: "year-2026",
       academic_year: "2026/2027",
       class_id: "class-a",
+      class_name: "الصف الأول الابتدائي - أ",
       round: "first",
       examination_period: "الدور الأول",
       attachment_id: "attachment-1",
@@ -50,14 +52,51 @@ test("maps and groups published report cards without inventing class labels", ()
 
   assert.equal(cards.length, 2);
   assert.equal(cards[0].classId, "class-a");
-  assert.equal(cards[0].classLabel, "");
+  assert.equal(cards[0].classLabel, "الصف الأول الابتدائي - أ");
   assert.equal(cards[1].classId, "class-b");
+  assert.equal(cards[1].classLabel, "الصف الأول الابتدائي - ب");
   assert.equal(reportCardFormat(cards[0]), "pdf");
   assert.equal(
     reportCardFilename(cards[0]),
     "صحيفة_النتيجة_2026-2027_الدور_الأول.pdf",
   );
   assert.equal(reportCardKey(cards[0]), "year-2026:class-a:first:attachment-1");
+});
+
+test("rejects report-card responses that omit the database class label", () => {
+  assert.throws(
+    () =>
+      mapPublishedReportCards([
+        {
+          academic_year_id: "year-2026",
+          academic_year: "2026/2027",
+          class_id: "class-a",
+          round: "first",
+          examination_period: "الدور الأول",
+          attachment_id: "attachment-1",
+          bucket: "attachments",
+          storage_path: "private/report-1.pdf",
+          original_name: "report-1.pdf",
+          mime_type: "application/pdf",
+        },
+      ]),
+    { message: "student_portal:report_card_class_name_missing" },
+  );
+});
+
+test("report-card class-label migration joins the exact published class", async () => {
+  const migration = await readFile(
+    new URL("../supabase/migrations/017_report_card_class_label.sql", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(migration, /'class_name',\s*concat_ws/);
+  assert.match(migration, /c\.id\s*=\s*r\.class_id/);
+  assert.match(migration, /c\.academic_year_id\s*=\s*r\.academic_year_id/);
+  assert.match(migration, /g\.id\s*=\s*c\.grade_id/);
+  assert.match(migration, /r\.student_id\s*=\s*v_student_id/);
+  assert.match(migration, /rp\.is_published/);
+  assert.match(migration, /grant execute on function public\.student_portal_report_cards\(\)\s+to authenticated/);
 });
 
 test("detects PDF and DOCX by extension and MIME type, preferring file extensions", () => {
