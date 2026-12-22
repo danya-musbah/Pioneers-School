@@ -1610,7 +1610,7 @@ function renderPublishedResultList(sheets) {
           <dl class="published-result-card__metadata">
             <div><dt>السنة الدراسية</dt><dd>${escapeHTML(sheet.academicYear)}</dd></div>
             <div><dt>الفترة الامتحانية</dt><dd>${escapeHTML(sheet.examinationPeriod)}</dd></div>
-            <div class="published-result-card__class"><dt>الصف</dt><dd>${escapeHTML(sheet.classLabel)}</dd></div>
+            <div class="published-result-card__class"><dt>الصف</dt><dd>${sheet.classLabel ? escapeHTML(sheet.classLabel) : `<span class="published-result-card__class-error" role="status">تعذر تحميل بيانات الصف من خدمة النتائج.</span>`}</dd></div>
           </dl>
           <div class="published-result-card__actions">
             ${unsupported
@@ -1975,8 +1975,6 @@ async function loadPublishedResultList({ quiet = false } = {}) {
     if (container.isConnected) {
       if (error instanceof Error && error.message === "student_portal:report_cards_rpc_missing") {
         container.innerHTML = `<div class="result-state result-state--error" role="alert"><i data-lucide="cloud-alert"></i><strong>صحيفتي الدراسية غير متاحة في النشر الحالي.</strong><p>يتطلب عرض الصحائف نشر إجراء الإدارة المتوافق 015 و016 لقاعدة البيانات. لم يتم تهيئة هذه الوظيفة من بوابة الطالب.</p></div>`;
-      } else if (error instanceof Error && error.message === "student_portal:report_card_class_name_missing") {
-        container.innerHTML = `<div class="result-state result-state--error" role="alert"><i data-lucide="cloud-alert"></i><strong>تعذر عرض الصف الدراسي لصحيفة النتيجة.</strong><p>تحتاج خدمة النتائج إلى تحديث بيانات الصف المرتبطة بكل صحيفة؛ لم يتم استبدالها ببيانات الصف الحالي للطالب.</p></div>`;
       } else {
         container.innerHTML = renderResultError();
       }

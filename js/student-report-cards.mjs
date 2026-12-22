@@ -68,16 +68,11 @@ export function mapPublishedReportCards(records) {
         text(record.storage_path)
       );
     })
-    .map((record) => {
-      const classLabel = text(record.class_name);
-      if (!classLabel) {
-        throw new TypeError("student_portal:report_card_class_name_missing");
-      }
-      return {
+    .map((record) => ({
         academicYearId: text(record.academic_year_id),
         academicYear: text(record.academic_year),
         classId: text(record.class_id),
-        classLabel,
+        classLabel: text(record.class_name),
         round: text(record.round),
         examinationPeriod: text(record.examination_period),
         attachmentId: text(record.attachment_id),
@@ -86,8 +81,7 @@ export function mapPublishedReportCards(records) {
         originalName: text(record.original_name),
         mimeType: text(record.mime_type),
         publishedAt: text(record.published_at),
-      };
-    })
+      }))
     .sort((a, b) => {
       const year = b.academicYear.localeCompare(a.academicYear, "ar");
       if (year !== 0) return year;

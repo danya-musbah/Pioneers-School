@@ -63,25 +63,22 @@ test("maps published report cards with their database class labels", () => {
   assert.equal(reportCardKey(cards[0]), "year-2026:class-a:first:attachment-1");
 });
 
-test("rejects report-card responses that omit the database class label", () => {
-  assert.throws(
-    () =>
-      mapPublishedReportCards([
-        {
-          academic_year_id: "year-2026",
-          academic_year: "2026/2027",
-          class_id: "class-a",
-          round: "first",
-          examination_period: "الدور الأول",
-          attachment_id: "attachment-1",
-          bucket: "attachments",
-          storage_path: "private/report-1.pdf",
-          original_name: "report-1.pdf",
-          mime_type: "application/pdf",
-        },
-      ]),
-    { message: "student_portal:report_card_class_name_missing" },
-  );
+test("does not infer a report-card class when the database label is missing", () => {
+  const [card] = mapPublishedReportCards([
+    {
+      academic_year_id: "year-2026",
+      academic_year: "2026/2027",
+      class_id: "class-a",
+      round: "first",
+      examination_period: "الدور الأول",
+      attachment_id: "attachment-1",
+      bucket: "attachments",
+      storage_path: "private/report-1.pdf",
+      original_name: "report-1.pdf",
+      mime_type: "application/pdf",
+    },
+  ]);
+  assert.equal(card.classLabel, "");
 });
 
 test("report-card class-label migration joins the exact published class", async () => {
