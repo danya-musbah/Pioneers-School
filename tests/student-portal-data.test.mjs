@@ -19,6 +19,84 @@ import {
 
 const currentSunday = new Date(2026, 9, 18, 12);
 
+test("maps and groups published report cards without inventing class labels", () => {
+  const cards = mapPublishedReportCards([
+    {
+      academic_year_id: "year-2026",
+      academic_year: "2026/2027",
+      class_id: "class-b",
+      round: "second",
+      examination_period: "الدور الثاني",
+      attachment_id: "attachment-2",
+      bucket: "attachments",
+      storage_path: "private/report-2.pdf",
+      original_name: "report-2.pdf",
+      mime_type: "application/pdf",
+      published_at: "2026-12-10T10:00:00Z",
+    },
+    {
+      academic_year_id: "year-2026",
+      academic_year: "2026/2027",
+      class_id: "class-a",
+      round: "first",
+      examination_period: "الدور الأول",
+      attachment_id: "attachment-1",
+      bucket: "attachments",
+      storage_path: "private/report-1.pdf",
+      original_name: "report-1.pdf",
+      mime_type: "application/pdf",
+    },
+  ]);
+
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].classId, "class-a");
+  assert.equal(cards[0].classLabel, "");
+  assert.equal(cards[1].classId, "class-b");
+  assert.equal(isPdfReportCard(cards[0]), true);
+  assert.equal(reportCardFilename(cards[0]), "report-1.pdf");
+  assert.equal(reportCardKey(cards[0]), "year-2026:class-a:first:attachment-1");
+});
+
+test("excludes unpublished, deleted, manual-review, and incomplete report cards", () => {
+  const cards = mapPublishedReportCards([
+    {
+      match_status: "manual_review",
+      is_deleted: false,
+      is_published: true,
+      academic_year_id: "year-2026",
+      class_id: "class-a",
+      round: "first",
+      attachment_id: "attachment-review",
+      bucket: "attachments",
+      storage_path: "private/review.pdf",
+    },
+    {
+      match_status: "matched",
+      is_deleted: true,
+      is_published: true,
+      academic_year_id: "year-2026",
+      class_id: "class-a",
+      round: "first",
+      attachment_id: "attachment-deleted",
+      bucket: "attachments",
+      storage_path: "private/deleted.pdf",
+    },
+    {
+      match_status: "matched",
+      is_deleted: false,
+      is_published: false,
+      academic_year_id: "year-2026",
+      class_id: "class-a",
+      round: "first",
+      attachment_id: "attachment-revoked",
+      bucket: "attachments",
+      storage_path: "private/revoked.pdf",
+    },
+  ]);
+  assert.deepEqual(cards, []);
+  assert.deepEqual(mapPublishedReportCards([]), []);
+});
+
 function portalFixture(overrides = {}) {
   return {
     student: {
@@ -251,6 +329,24 @@ test("does not invent missing result marks and creates a safe PDF filename", () 
   );
 });
 
+test("report cards use narrow identity-bound RPC and authenticated Storage without protected-table fallbacks", async () => {
+  const app = await readFile(new URL("../js/app.js", import.meta.url), "utf8");
+  const reportCards = await readFile(
+    new URL("../js/student-report-cards.mjs", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(app, /client\.rpc\("student_portal_report_cards"\)/);
+  assert.match(app, /published_report_cards/);
+  assert.match(app, /\.storage\s*[\s\S]*?\.from\(card\.bucket\)/);
+  assert.match(app, /\.download\(card\.storagePath\)/);
+  assert.doesNotMatch(app, /student_portal_published_results/);
+  assert.doesNotMatch(app, /student_portal_result_publication_status/);
+  assert.doesNotMatch(app, /service[_-]?role|SUPABASE_SERVICE_ROLE_KEY|serviceRole/i);
+  assert.doesNotMatch(app, /from\(["'](?:attachments|result_publications|result_report_cards|student_enrollments)["']\)/);
+  assert.match(reportCards, /application\/pdf/);
+});
+
 test("published result access is identity-bound and the sheet uses A4 print CSS", async () => {
   const migration = await readFile(
     new URL("../supabase/migrations/014_result_publication.sql", import.meta.url),
@@ -277,9 +373,9 @@ test("published result access is identity-bound and the sheet uses A4 print CSS"
   assert.match(migration, /when rp\.published_at is not null and not rp\.is_published\s+then 'revoked'/);
   assert.match(migration, /'student_number', s\.student_number/);
   assert.match(migration, /'grade_name', g\.name_ar/);
-  assert.match(app, /client\.rpc\("student_portal_published_results"\)\.abortSignal\(signal\)/);
-  assert.match(app, /client\s*\.rpc\("student_portal_result_publication_status"\)/);
-  assert.match(styles, /@page\s*\{\s*size:\s*A4/);
+  assert.match(app, /client\.rpc\("student_portal_report_cards"\)/);
+  assert.match(app, /\.storage[\s\S]*?\.from\(card\.bucket\)/);
+  assert.match(styles, /\.report-card-preview/);
 });
 
 test("keeps every configured school day and period, including empty cells", () => {
