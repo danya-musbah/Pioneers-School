@@ -1723,43 +1723,122 @@ function isPdfBlob(blob) {
     .then((buffer) => new TextDecoder().decode(buffer).includes("%PDF-"));
 }
 
+function sanitizedDiagnosticText(value) {
+  return String(value || "")
+    .replace(/https?:\/\/[^\s)"']+/gi, "[url]")
+    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]");
+}
+
+function logReportCardPipeline(stage, card, details = {}, error = null) {
+  const cause = error?.cause || error;
+  console.error("[student-report-card]", {
+    stage,
+    result_record_id: card?.attachmentId || "",
+    original_file_extension:
+      card?.originalName?.match(/\.([^.]+)$/)?.[1]?.toLowerCase() || "",
+    mime_type: card?.mimeType || "",
+    ...details,
+    ...(cause
+      ? {
+          error_message: sanitizedDiagnosticText(cause.message),
+          error_stack: sanitizedDiagnosticText(cause.stack),
+        }
+      : {}),
+  });
+}
+
+function reportCardActionError(error, cardKey, action) {
+  return `<div class="result-state result-state--error" role="alert"><strong>${escapeHTML(reportCardErrorText(error))}</strong><button type="button" class="section-jump" data-result-action="${escapeHTML(action)}" data-report-card-key="${escapeHTML(cardKey)}">إعادة المحاولة</button></div>`;
+}
+
 async function fetchReportCardPdf(client, card, format) {
   let blob;
   if (format === "pdf") {
+    logReportCardPipeline("storage_download_started", card, {
+      request_status: "started",
+    });
     const response = await withRequestTimeout(
       () => client.storage.from(card.bucket).download(card.storagePath),
       "report_card_storage_download",
     );
     if (response.error || !(response.data instanceof Blob)) {
-      throw new Error("student_portal:report_card_file_unavailable");
+      logReportCardPipeline(
+        "storage_download_failed",
+        card,
+        {
+          request_status: "failed",
+          http_status: response.error?.status || null,
+        },
+        response.error,
+      );
+      throw new Error("student_portal:report_card_file_unavailable", {
+        cause: response.error,
+      });
     }
     blob = response.data;
+    logReportCardPipeline("storage_download_completed", card, {
+      request_status: "succeeded",
+      http_status: response.statusCode || 200,
+      response_content_type: blob.type || "",
+      response_size_bytes: blob.size,
+    });
   } else if (format === "docx") {
     const { data: sessionData, error: sessionError } =
       await client.auth.getSession();
     const accessToken = sessionData?.session?.access_token;
     if (sessionError || !accessToken) {
-      throw new Error("student_portal:session_expired");
+      throw new Error("student_portal:session_expired", {
+        cause: sessionError,
+      });
     }
-    const response = await withRequestTimeout(
-      (signal) =>
-        fetch(
-          `${supabaseConfig.url}/functions/v1/student-report-card-pdf`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              apikey: supabaseConfig.anonKey,
-              "Content-Type": "application/json",
+    logReportCardPipeline("conversion_request_started", card, {
+      request_status: "started",
+    });
+    let response;
+    try {
+      response = await withRequestTimeout(
+        (signal) =>
+          fetch(
+            `${supabaseConfig.url}/functions/v1/student-report-card-pdf`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                apikey: supabaseConfig.anonKey,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({ attachment_id: card.attachmentId }),
+              signal,
             },
-            body: JSON.stringify({ attachment_id: card.attachmentId }),
-            signal,
-          },
-        ),
-      "report_card_conversion",
-    );
+          ),
+        "report_card_conversion",
+      );
+    } catch (error) {
+      logReportCardPipeline(
+        "conversion_request_failed",
+        card,
+        { request_status: "failed" },
+        error,
+      );
+      throw new Error("student_portal:conversion_endpoint_unavailable", {
+        cause: error,
+      });
+    }
+    const responseContentType = response.headers.get("Content-Type") || "";
+    logReportCardPipeline("conversion_response_received", card, {
+      request_status: response.ok ? "succeeded" : "failed",
+      http_status: response.status,
+      response_content_type: responseContentType,
+    });
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));
+      if (
+        response.status === 404 ||
+        errorData?.code === "NOT_FOUND" ||
+        /function was not found/i.test(errorData?.message || "")
+      ) {
+        throw new Error("student_portal:conversion_endpoint_unavailable");
+      }
       const knownCodes = new Set([
         "docx_corrupt",
         "conversion_failed",
@@ -1767,23 +1846,41 @@ async function fetchReportCardPdf(client, card, format) {
         "report_card_not_authorized",
         "report_card_format_unsupported",
         "conversion_unavailable",
+        "conversion_endpoint_unavailable",
+        "pdf_invalid",
       ]);
       const errorCode = knownCodes.has(errorData?.error)
         ? errorData.error
         : "conversion_failed";
-      throw new Error(`student_portal:${errorCode}`);
+      throw new Error(`student_portal:${errorCode}`, {
+        cause: new Error(
+          `HTTP ${response.status}: ${errorData?.message || errorData?.error || "conversion request failed"}`,
+        ),
+      });
+    }
+    if (!/^application\/pdf(?:\s*;|$)/i.test(responseContentType)) {
+      logReportCardPipeline("conversion_invalid_content_type", card, {
+        http_status: response.status,
+        response_content_type: responseContentType,
+      });
+      throw new Error("student_portal:pdf_invalid");
     }
     blob = await response.blob();
+    logReportCardPipeline("conversion_pdf_received", card, {
+      http_status: response.status,
+      response_content_type: responseContentType,
+      pdf_size_bytes: blob.size,
+    });
   } else {
     throw new Error("student_portal:report_card_format_unsupported");
   }
 
   if (!(blob instanceof Blob) || !(await isPdfBlob(blob))) {
-    throw new Error(
-      format === "docx"
-        ? "student_portal:docx_corrupt"
-        : "student_portal:report_card_format_unsupported",
-    );
+    logReportCardPipeline("pdf_validation_failed", card, {
+      response_content_type: blob?.type || "",
+      pdf_size_bytes: blob?.size || 0,
+    });
+    throw new Error("student_portal:pdf_invalid");
   }
   return blob.type === "application/pdf"
     ? blob
@@ -1798,6 +1895,9 @@ function reportCardErrorText(error) {
     "student_portal:report_card_not_authorized": "لم يعد لديك إذن للوصول إلى هذه الصحيفة. حدّث قائمة الصحائف.",
     "student_portal:report_card_format_unsupported": "صيغة ملف الصحيفة غير مدعومة. يمكن عرض ملفات PDF وDOCX فقط.",
     "student_portal:conversion_unavailable": "خدمة تحويل ملفات Word غير مهيأة حاليًا. يرجى التواصل مع المدرسة.",
+    "student_portal:conversion_endpoint_unavailable": "خدمة تحويل ملفات Word غير منشورة أو يتعذر الاتصال بها. أعد المحاولة لاحقًا أو أبلغ إدارة المدرسة.",
+    "student_portal:pdf_invalid": "وصلت استجابة PDF غير صالحة؛ لم يتم فتحها. أعد المحاولة أو أبلغ إدارة المدرسة.",
+    "student_portal:pdf_preview_failed": "تم استرجاع ملف PDF لكن تعذرت معاينته في هذه الصفحة. أعد المحاولة.",
     "student_portal:session_expired": "انتهت جلسة الدخول. سجّل الدخول مجددًا ثم حاول مرة أخرى.",
   };
   return messages[error instanceof Error ? error.message : ""] ||
@@ -1890,6 +1990,7 @@ async function handleResultSheetAction(button) {
 
   const action = button.dataset.resultAction;
   const originalLabel = button.innerHTML;
+  let selectedCard = null;
   button.disabled = true;
   button.innerHTML = `<span class="result-action__spinner" aria-hidden="true"></span>${action === "download" ? "جارٍ تجهيز PDF…" : "جارٍ التحقق…"}`;
 
@@ -1902,6 +2003,7 @@ async function handleResultSheetAction(button) {
       await loadPublishedResultList();
       return;
     }
+    selectedCard = card;
     const format = reportCardFormat(card);
     if (format === "unsupported") {
       content.innerHTML = `<div class="result-state result-state--error" role="alert"><strong>صيغة ملف الصحيفة غير مدعومة.</strong><p>يمكن عرض ملفات PDF وDOCX فقط.</p></div>`;
@@ -1922,17 +2024,61 @@ async function handleResultSheetAction(button) {
       anchor.click();
       anchor.remove();
       window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+      if (dialog.open) {
+        dialog.close();
+        content.replaceChildren();
+      }
     } else {
       const cardKey = reportCardKey(card);
       releaseReportCardPreviewUrl(cardKey);
       const previewUrl = URL.createObjectURL(pdfBlob);
       reportCardPreviewUrls.set(cardKey, previewUrl);
+      logReportCardPipeline("pdf_preview_opened", card, {
+        preview_status: "started",
+        pdf_size_bytes: pdfBlob.size,
+      });
       content.innerHTML = `<iframe class="report-card-preview" src="${previewUrl}" title="معاينة ${escapeHTML(card.academicYear)} - ${escapeHTML(card.examinationPeriod)}" loading="lazy"></iframe>`;
+      const frame = content.querySelector(".report-card-preview");
+      let frameLoaded = false;
+      const previewFailed = (reason = "load_error") => {
+        if (!frame.isConnected) return;
+        logReportCardPipeline("pdf_preview_failed", card, {
+          preview_status: reason,
+          pdf_size_bytes: pdfBlob.size,
+        });
+        releaseReportCardPreviewUrl(cardKey);
+        content.innerHTML = reportCardActionError(
+          new Error("student_portal:pdf_preview_failed"),
+          cardKey,
+          "preview",
+        );
+        refreshIcons();
+      };
+      frame.addEventListener(
+        "load",
+        () => {
+          frameLoaded = true;
+          logReportCardPipeline("pdf_preview_load_event", card, {
+            preview_status: "loaded",
+            pdf_size_bytes: pdfBlob.size,
+          });
+        },
+        { once: true },
+      );
+      frame.addEventListener("error", previewFailed, { once: true });
+      window.setTimeout(() => {
+        if (!frameLoaded) previewFailed("timeout");
+      }, 30000);
       dialog.showModal();
     }
   } catch (error) {
-    logPortalDiagnostic("student_report_card_preview", error);
-    content.innerHTML = `<div class="result-state result-state--error" role="alert"><strong>${escapeHTML(reportCardErrorText(error))}</strong><p>لم يتم عرض مستند فارغ. حدّث القائمة ثم أعد المحاولة إن استمر النشر.</p></div>`;
+    logReportCardPipeline(
+      "result_sheet_action_failed",
+      selectedCard,
+      { action, request_status: "failed" },
+      error,
+    );
+    content.innerHTML = reportCardActionError(error, cardKey, action);
     dialog.dataset.reportCardKey = cardKey;
     dialog.showModal();
     refreshIcons();
